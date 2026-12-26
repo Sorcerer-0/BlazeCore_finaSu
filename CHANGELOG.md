@@ -8,3 +8,6 @@
 - Power-off charging: a short Power press should show the charging animation instead of booting into System (needs testing).
 Fingerprint: added /sys/kernel/tran_fp/vendor_name so the stock HAL picks the FocalTech library (needs testing).
 
+
+fix front camera 180 degree oppsite view 
+ improved scrooll and touch response
