@@ -1,6 +1,8 @@
 ## BlazeCore FinaSU - Infinix Hot 30 (X6831) only
 
 ### Fixed
+- Front camera not detected: added the ov8856ff sensor to the driver search list (needs testing).
+- Flashlight not working: the OCP81375 driver now matches the X6831 device tree (needs testing).
 - Touch not working in recovery mode: the ILITEK driver now falls back to a built-in X6831 touch firmware.
 - Power-off charging: a short Power press should show the charging animation instead of booting into System (needs testing).
 
