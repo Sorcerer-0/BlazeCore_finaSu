@@ -1,6 +1,7 @@
 ## BlazeCore FinaSU - Infinix Hot 30 (X6831) 
 
 ### Added
+- Wi-Fi: the chip and wlan0 now stay up when Wi-Fi is switched off (keep_on), not tested on a phone.
 - Wi-Fi: standard nl80211 monitor mode on wlan0 (iw, airodump-ng), compile-tested only.
 
 ### Fixed
