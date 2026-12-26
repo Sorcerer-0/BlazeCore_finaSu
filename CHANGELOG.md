@@ -1,5 +1,8 @@
 ## BlazeCore FinaSU - Infinix Hot 30 (X6831) 
 
+### Added
+- Wi-Fi: standard nl80211 monitor mode on wlan0 (iw, airodump-ng), compile-tested only.
+
 ### Fixed
 - Fingerprint: the FocalTech driver now takes its reset, IRQ and power pins from the stock tran_fp device tree node (needs testing).
 - Front camera not detected: added the ov8856ff sensor to the driver search list (needs testing).
