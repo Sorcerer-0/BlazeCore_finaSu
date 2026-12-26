@@ -1,0 +1,60 @@
+diff -ru a/drivers/power/supply/mediatek/charger/mtk_charger.c b/drivers/power/supply/mediatek/charger/mtk_charger.c
+--- a/drivers/power/supply/mediatek/charger/mtk_charger.c	2026-12-26 22:44:03.791122499 +0000
++++ b/drivers/power/supply/mediatek/charger/mtk_charger.c	2026-12-26 22:44:03.811483922 +0000
+@@ -2638,7 +2638,7 @@
+ 		chr_err("use default JEITA_TEMP_T2_TO_T3_CC:%d\n",
+ 			info->data.jeita_temp_t2_to_t3_cc);
+ 	} else {
+-		info->data.jeita_temp_t2_to_t3_cc = 2000000;
++		info->data.jeita_temp_t2_to_t3_cc = 3300000;
+ 	}
+ 
+ 	if (of_property_read_u32(np, "jeita_temp_t1_to_t2_cc", &val) >= 0) {
+diff -ru a/drivers/power/supply/mediatek/charger/mtk_switch_charging.c b/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
+--- a/drivers/power/supply/mediatek/charger/mtk_switch_charging.c	2026-12-26 22:44:03.640805880 +0000
++++ b/drivers/power/supply/mediatek/charger/mtk_switch_charging.c	2026-12-26 22:44:03.811002223 +0000
+@@ -280,14 +280,18 @@
+ 
+ 		case POWER_SUPPLY_TYPE_USB_DCP:
+ 		default:
+-			pdata->input_current_limit =
+-			info->data.ac_charger_input_current;
+-			pdata->charging_current_limit = 2000000;
+-		break;
++			/* X6831: values seen in stock logs */
++			if (info->battery_temp < 35) {
++				pdata->input_current_limit = 2400000;
++				pdata->charging_current_limit = 3300000;
++			} else {
++				pdata->input_current_limit = 1600000;
++				pdata->charging_current_limit = 3000000;
++			}
++			break;
+ 		}
+-		if (battery_get_bat_voltage() >= 4300)
+-			pdata->charging_current_limit = 1000000;
+-		if (info->battery_temp >= 35)
++		/* stock was only logged up to 36 C */
++		if (info->battery_temp >= 42)
+ 			pdata->charging_current_limit = 1000000;
+ 	} else if (info->chr_type == CHARGING_HOST) {
+ 		pdata->input_current_limit =
+@@ -316,12 +320,12 @@
+ 		pr_err("dhx---jeita_cc : %d\n", info->sw_jeita.cc);
+ 	}
+ 
+-	// if (pdata->thermal_charging_current_limit != -1) {
+-	// 	if (pdata->thermal_charging_current_limit <
+-	// 	    pdata->charging_current_limit)
+-	// 		pdata->charging_current_limit =
+-	// 				pdata->thermal_charging_current_limit;
+-	// }
++	if (pdata->thermal_charging_current_limit != -1) {
++		if (pdata->thermal_charging_current_limit <
++		    pdata->charging_current_limit)
++			pdata->charging_current_limit =
++					pdata->thermal_charging_current_limit;
++	}
+ 
+ 	if (pdata->thermal_input_current_limit != -1) {
+ 		if (pdata->thermal_input_current_limit <
