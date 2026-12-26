@@ -507,8 +507,8 @@ static int ocp81375_operate(int channel, int enable)
 		return -1;
 	}
 
-	/* decouple mode */
-	if (ocp81375_decouple_mode) {
+	/* the two LEDs are separate (back and front), always drive them apart */
+	{
 		if (channel == OCP81375_CHANNEL_CH1) {
 			ocp81375_en_ch2 = OCP81375_DISABLE;
 			ocp81375_timeout_ms[OCP81375_CHANNEL_CH2] = 0;
