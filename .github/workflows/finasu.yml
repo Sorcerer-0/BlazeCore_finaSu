@@ -238,7 +238,7 @@ jobs:
         run: |
           gh release create "finasu-r${{ github.run_number }}" BlazeCore-FinaSU-* \
             --target "$GITHUB_SHA" --title "BlazeCore FinaSU r${{ github.run_number }}" \
-            --notes "Infinix Hot 30 (X6831) only. Built-in FinaSU. Untested on device."
+            --notes-file CHANGELOG.md
 
       - name: Upload ZIP and logs
         if: always()
