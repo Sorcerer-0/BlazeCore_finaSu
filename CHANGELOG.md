@@ -1,4 +1,4 @@
-## BlazeCore FinaSU - Infinix Hot 30 (X6831) only
+## BlazeCore FinaSU - Infinix Hot 30 (X6831) 
 
 ### Fixed
 - Fingerprint: the FocalTech driver now takes its reset, IRQ and power pins from the stock tran_fp device tree node (needs testing).
