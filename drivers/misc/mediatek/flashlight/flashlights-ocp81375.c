@@ -30,6 +30,8 @@
 #include <linux/leds.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
+#include <linux/of_platform.h>
+#include <linux/pinctrl/consumer.h>
 #include "flashlight-core.h"
 #include "flashlight-dt.h"
 /* define device tree */
@@ -61,6 +63,11 @@
 
 
 static int ocp81375_hwen_gpio = -1;
+
+/* The stock driver switches the enable pin with the /ocp81375 pin states */
+static struct pinctrl *ocp81375_pinctrl;
+static struct pinctrl_state *ocp81375_hwen_high;
+static struct pinctrl_state *ocp81375_hwen_low;
 
 /* define channel, level */
 #define OCP81375_CHANNEL_NUM 2
@@ -180,6 +187,9 @@ static void ocp81375_hwen_set(int on)
 {
 	if (gpio_is_valid(ocp81375_hwen_gpio))
 		gpio_set_value(ocp81375_hwen_gpio, on);
+	if (ocp81375_pinctrl)
+		pinctrl_select_state(ocp81375_pinctrl,
+			on ? ocp81375_hwen_high : ocp81375_hwen_low);
 	/* ocp81375_disable() must not touch I2C while the chip is off */
 	hwen_count = !on;
 }
@@ -721,6 +731,35 @@ static int ocp81375_chip_init(struct ocp81375_chip_data *chip)
 	return 0;
 }
 
+static void ocp81375_pinctrl_init(void)
+{
+	struct device_node *node;
+	struct platform_device *pdev;
+	struct pinctrl *pinctrl;
+
+	node = of_find_node_by_path("/ocp81375");
+	if (!node)
+		return;
+	pdev = of_find_device_by_node(node);
+	of_node_put(node);
+	if (!pdev)
+		return;
+
+	pinctrl = pinctrl_get(&pdev->dev);
+	if (IS_ERR(pinctrl)) {
+		pr_info("Failed to get pinctrl: %ld\n", PTR_ERR(pinctrl));
+		return;
+	}
+	ocp81375_hwen_high = pinctrl_lookup_state(pinctrl, "hwen_high");
+	ocp81375_hwen_low = pinctrl_lookup_state(pinctrl, "hwen_low");
+	if (IS_ERR(ocp81375_hwen_high) || IS_ERR(ocp81375_hwen_low)) {
+		pr_info("No hwen pin states.\n");
+		pinctrl_put(pinctrl);
+		return;
+	}
+	ocp81375_pinctrl = pinctrl;
+}
+
 static int ocp81375_i2c_probe(struct i2c_client *client,
 	const struct i2c_device_id *id)
 {
@@ -748,6 +787,7 @@ static int ocp81375_i2c_probe(struct i2c_client *client,
 		pr_info("Failed to request flashled gpio: %d\n", err);
 		goto err_out;
 	}
+	ocp81375_pinctrl_init();
 	/* init chip private data */
 	chip = kzalloc(sizeof(struct ocp81375_chip_data), GFP_KERNEL);
 	if (!chip) {
