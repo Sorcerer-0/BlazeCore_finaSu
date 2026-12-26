@@ -140,6 +140,14 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
 	    !mtk_is_TA_support_pd_pps(info) && !mtk_pdc_check_charger(info)) {
 		charger_dev_run_aicl(info->chg1_dev,
 				&pdata->input_current_limit_by_aicl);
+		/*
+		 * AICC can report 50-150 mA here, which then caps the input
+		 * until plug-out. Drop such results. MIVR still protects the
+		 * adapter in hardware.
+		 */
+		if (pdata->input_current_limit_by_aicl != -1 &&
+		    pdata->input_current_limit_by_aicl < 500000)
+			pdata->input_current_limit_by_aicl = -1;
 		if (info->enable_dynamic_mivr) {
 			if (pdata->input_current_limit_by_aicl >
 				info->data.max_dmivr_charger_current)
