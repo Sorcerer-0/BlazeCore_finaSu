@@ -66,6 +66,8 @@ jobs:
           make O=out ARCH=arm64 "$DEFCONFIG"
           scripts/config --file out/.config -e KSU -e KPROBES -e KALLSYMS_ALL -e EXT4_FS -e HEADERS_INSTALL
           make O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- headers_install
+          test -f out/usr/include/linux/unistd.h
           grep -q '^CONFIG_KSU=y' out/.config
 
       - name: Compile kernel
