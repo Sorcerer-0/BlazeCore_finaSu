@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Checkout kernel source
@@ -120,9 +120,10 @@ jobs:
           DEFCONFIG=x6831_defconfig
           echo "Using defconfig: $DEFCONFIG"
           make O=out ARCH=arm64 "$DEFCONFIG"
-          scripts/config --file out/.config -e KSU -e KPROBES -e KALLSYMS_ALL -e EXT4_FS -e HEADERS_INSTALL
+          scripts/config --file out/.config -e KSU -e KPROBES -e KALLSYMS_ALL -e EXT4_FS -e HEADERS_INSTALL -e RD_XZ
           make O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           grep -q '^CONFIG_KSU=y' out/.config
+          grep -q '^CONFIG_RD_XZ=y' out/.config
 
       - name: Compile kernel
         run: |
@@ -197,12 +198,51 @@ jobs:
           zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" ./*
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
+      - name: Package boot.img (OrangeFox and TWRP)
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 - <<'EOF'
+          import gzip, lzma, struct, os
+          kernel = open('out/arch/arm64/boot/Image.gz', 'rb').read()
+          up = lambda n: (n + 2047) // 2048 * 2048
+          pad = lambda b: b + bytes(up(len(b)) - len(b))
+          for base, name in (('boot_base', 'OrangeFox'), ('twrp_base', 'TWRP')):
+              d = gzip.open('.github/%s.img.gz' % base).read()
+              ks, rs = struct.unpack_from('<I', d, 8)[0], struct.unpack_from('<I', d, 16)[0]
+              assert d[:8] == b'ANDROID!' and struct.unpack_from('<I', d, 36)[0] == 2048
+              assert struct.unpack_from('<I', d, 40)[0] == 2
+              ro = 2048 + up(ks)
+              ramdisk = lzma.compress(gzip.decompress(d[ro:ro + rs]), check=lzma.CHECK_CRC32)
+              head = bytearray(d[:2048])
+              struct.pack_into('<I', head, 8, len(kernel))
+              struct.pack_into('<I', head, 16, len(ramdisk))
+              dtb_size = struct.unpack_from('<I', d, 1648)[0]
+              second = struct.unpack_from('<I', d, 24)[0]
+              dtbo = struct.unpack_from('<I', d, 1632)[0]
+              assert second == 0 and dtbo == 0
+              dtb = d[ro + up(rs):ro + up(rs) + dtb_size]
+              img = bytes(head) + pad(kernel) + pad(ramdisk) + pad(dtb)
+              print(name, len(img))
+              assert len(img) <= 33554432, 'boot image is larger than the partition'
+              open('BlazeCore-FinaSU-r%s-boot-%s.img' % (os.environ['RUN'], name), 'wb').write(img)
+          EOF
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "finasu-r${{ github.run_number }}" BlazeCore-FinaSU-* \
+            --target "$GITHUB_SHA" --title "BlazeCore FinaSU r${{ github.run_number }}" \
+            --notes "Infinix Hot 30 (X6831) only. Built-in FinaSU. Untested on device."
+
       - name: Upload ZIP and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: x6831-finasu
           path: |
-            BlazeCore-FinaSU-*.zip
+            BlazeCore-FinaSU-*
             out/compile.log
             out/.config
