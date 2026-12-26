@@ -6,7 +6,5 @@
 - Flashlight not working: the OCP81375 driver now matches the X6831 device tree (needs testing).
 - Touch not working in recovery mode: the ILITEK driver now falls back to a built-in X6831 touch firmware.
 - Power-off charging: a short Power press should show the charging animation instead of booting into System (needs testing).
+Fingerprint: added /sys/kernel/tran_fp/vendor_name so the stock HAL picks the FocalTech library (needs testing).
 
-### How to use power-off charging
-- Tap Power to see the battery animation (the screen takes about 3 seconds to wake).
-- Hold Power for about 3 to 5 seconds to boot into System.
