@@ -1,0 +1,1022 @@
+diff --git a/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi b/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
+index 17e13aa7a..11a93d659 100644
+--- a/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
++++ b/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
+@@ -117,3 +117,21 @@
+ 		game_limit_ita = <1500>;
+ 	};
+ };
++
++/* HVDCP2.0 + TC30, values from the stock main DTB (/charger) */
++&charger {
++	enable_hvdcp20;
++	enable_tc30;
++	max_charger_voltage = <11500000>;
++	ta_stop_battery_soc = <90>;
++	ta_ac_charger_current = <3000000>;
++};
++
++/*
++ * Both protocols stay OFF until the two GPIOs below are known. They are in the
++ * rt9470d node of the STOCK dtbo.img. Copy them into the rt9471 node
++ * (rt9471.dtsi), do not guess the pin numbers:
++ *
++ *	hvdcp20_dp_gpio = <&pio PIN FLAGS>;
++ *	tc30_dm_gpio = <&pio PIN FLAGS>;
++ */
+diff --git a/drivers/misc/mediatek/include/mt-plat/v1/charger_class.h b/drivers/misc/mediatek/include/mt-plat/v1/charger_class.h
+index 5bf99ac79..0246c0f02 100644
+--- a/drivers/misc/mediatek/include/mt-plat/v1/charger_class.h
++++ b/drivers/misc/mediatek/include/mt-plat/v1/charger_class.h
+@@ -153,6 +153,13 @@ struct charger_ops {
+ 
+ 	int (*is_charging_done)(struct charger_device *dev, bool *done);
+ 	int (*set_pe20_efficiency_table)(struct charger_device *dev);
++
++	/* HVDCP2.0 / TC30 D+/D- control */
++	int (*hvdcp20_set_dp_0_6_v)(struct charger_device *dev);
++	int (*hvdcp20_set_dp_3_0_v)(struct charger_device *dev, bool en);
++	int (*hvdcp20_set_dm_0_6_v)(struct charger_device *dev);
++	int (*hvdcp20_set_dp_dm_recover)(struct charger_device *dev);
++	int (*tc30_gpio_enable)(struct charger_device *dev, bool en);
+ 	int (*dump_registers)(struct charger_device *dev);
+ 
+ 	int (*get_adc)(struct charger_device *dev, enum adc_channel chan,
+@@ -303,6 +310,12 @@ extern int charger_dev_reset_ta(
+ 	struct charger_device *charger_dev);
+ extern int charger_dev_set_pe20_efficiency_table(
+ 	struct charger_device *charger_dev);
++extern int charger_dev_set_dp_0_6_v(struct charger_device *charger_dev);
++extern int charger_dev_set_dp_3_0_v(struct charger_device *charger_dev, bool en);
++extern int charger_dev_set_dm_0_6_v(struct charger_device *charger_dev);
++extern int charger_dev_set_dp_dm_recover(struct charger_device *charger_dev);
++extern int charger_dev_set_tc30_gpio_enable(struct charger_device *charger_dev,
++	bool en);
+ extern int charger_dev_enable_cable_drop_comp(
+ 	struct charger_device *charger_dev, bool en);
+ 
+diff --git a/drivers/power/supply/mediatek/charger/Kconfig b/drivers/power/supply/mediatek/charger/Kconfig
+index ea353234d..a5d77eaf5 100644
+--- a/drivers/power/supply/mediatek/charger/Kconfig
++++ b/drivers/power/supply/mediatek/charger/Kconfig
+@@ -69,6 +69,18 @@ config MTK_PUMP_EXPRESS_50_SUPPORT
+ 	  Set Yes to enable PE5.0
+ 	  Set No to disable PE5.0
+ 
++config MTK_HVDCP20_SUPPORT
++	bool "HVDCP 2.0 fast charging (stock X6831)"
++	depends on MTK_CHARGER
++	help
++	  9 V charging from QC2.0 type adapters.
++
++config MTK_TC30_SUPPORT
++	bool "TC30 fast charging (stock X6831)"
++	depends on MTK_HVDCP20_SUPPORT
++	help
++	  7.5 V Transsion TC30 charging.
++
+ config MTK_DUAL_CHARGER_SUPPORT
+ 	bool "MediaTek dual charger support"
+ 	default n
+diff --git a/drivers/power/supply/mediatek/charger/Makefile b/drivers/power/supply/mediatek/charger/Makefile
+index ce5970e1a..2fd04d6fe 100644
+--- a/drivers/power/supply/mediatek/charger/Makefile
++++ b/drivers/power/supply/mediatek/charger/Makefile
+@@ -31,6 +31,7 @@ obj-y += charger_class.o mtk_charger.o mtk_switch_charging.o mtk_pdc_intf.o\
+ obj-$(CONFIG_MTK_DUAL_CHARGER_SUPPORT) += mtk_dual_switch_charging.o
+ obj-$(CONFIG_MTK_PUMP_EXPRESS_PLUS_SUPPORT) += mtk_pe_intf.o
+ obj-$(CONFIG_MTK_PUMP_EXPRESS_PLUS_20_SUPPORT) += mtk_pe20_intf.o
++obj-$(CONFIG_MTK_HVDCP20_SUPPORT) += mtk_hvdcp_tc30.o
+ obj-$(CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT)	+= mtk_pe50_intf.o
+ obj-$(CONFIG_RT_PROP_CHGALGO) += prop_chgalgo_class.o pca_pps_ta.o \
+ 				 pca_mtk_chg.o pca_dv2_algo.o
+diff --git a/drivers/power/supply/mediatek/charger/charger_class.c b/drivers/power/supply/mediatek/charger/charger_class.c
+index 39650daf4..bc5b6d91b 100644
+--- a/drivers/power/supply/mediatek/charger/charger_class.c
++++ b/drivers/power/supply/mediatek/charger/charger_class.c
+@@ -475,6 +475,51 @@ int charger_dev_set_pe20_efficiency_table(struct charger_device *chg_dev)
+ }
+ EXPORT_SYMBOL(charger_dev_set_pe20_efficiency_table);
+ 
++int charger_dev_set_dp_0_6_v(struct charger_device *chg_dev)
++{
++	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dp_0_6_v)
++		return chg_dev->ops->hvdcp20_set_dp_0_6_v(chg_dev);
++
++	return -ENOTSUPP;
++}
++EXPORT_SYMBOL(charger_dev_set_dp_0_6_v);
++
++int charger_dev_set_dp_3_0_v(struct charger_device *chg_dev, bool en)
++{
++	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dp_3_0_v)
++		return chg_dev->ops->hvdcp20_set_dp_3_0_v(chg_dev, en);
++
++	return -ENOTSUPP;
++}
++EXPORT_SYMBOL(charger_dev_set_dp_3_0_v);
++
++int charger_dev_set_dm_0_6_v(struct charger_device *chg_dev)
++{
++	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dm_0_6_v)
++		return chg_dev->ops->hvdcp20_set_dm_0_6_v(chg_dev);
++
++	return -ENOTSUPP;
++}
++EXPORT_SYMBOL(charger_dev_set_dm_0_6_v);
++
++int charger_dev_set_dp_dm_recover(struct charger_device *chg_dev)
++{
++	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dp_dm_recover)
++		return chg_dev->ops->hvdcp20_set_dp_dm_recover(chg_dev);
++
++	return -ENOTSUPP;
++}
++EXPORT_SYMBOL(charger_dev_set_dp_dm_recover);
++
++int charger_dev_set_tc30_gpio_enable(struct charger_device *chg_dev, bool en)
++{
++	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->tc30_gpio_enable)
++		return chg_dev->ops->tc30_gpio_enable(chg_dev, en);
++
++	return -ENOTSUPP;
++}
++EXPORT_SYMBOL(charger_dev_set_tc30_gpio_enable);
++
+ int charger_dev_enable_cable_drop_comp(struct charger_device *chg_dev, bool en)
+ {
+ 	if (chg_dev != NULL && chg_dev->ops != NULL &&
+diff --git a/drivers/power/supply/mediatek/charger/mtk_charger.c b/drivers/power/supply/mediatek/charger/mtk_charger.c
+index d0d09ee2e..49ffe26c6 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger/mtk_charger.c
+@@ -1322,7 +1322,7 @@ int charger_enable_vbus_ovp(struct charger_manager *pinfo, bool enable)
+ 	if (enable)
+ 		sw_ovp = pinfo->data.max_charger_voltage_setting;
+ 	else
+-		sw_ovp = 15000000;
++		sw_ovp = 10500000; /* stock value */
+ 
+ 	/* Enable/Disable SW OVP status */
+ 	pinfo->data.max_charger_voltage = sw_ovp;
+@@ -1844,6 +1844,11 @@ static bool mtk_is_charger_on(struct charger_manager *info)
+ 			info->chr_type = chr_type;
+ 
+ 		if (info->cable_out_cnt > 0) {
++			if (info->enable_tc30) {
++				charger_dev_set_tc30_gpio_enable(info->chg1_dev,
++								 false);
++				msleep(100);
++			}
+ 			mtk_charger_plug_out(info);
+ 			mtk_charger_plug_in(info, chr_type);
+ 			mutex_lock(&info->cable_out_lock);
+@@ -2458,6 +2463,17 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
+ 	info->enable_sw_jeita = of_property_read_bool(np, "enable_sw_jeita");
+ 	info->enable_pe_plus = of_property_read_bool(np, "enable_pe_plus");
+ 	info->enable_pe_2 = of_property_read_bool(np, "enable_pe_2");
++	info->enable_hvdcp20 = IS_ENABLED(CONFIG_MTK_HVDCP20_SUPPORT) &&
++			of_property_read_bool(np, "enable_hvdcp20");
++	info->enable_tc30 = IS_ENABLED(CONFIG_MTK_TC30_SUPPORT) &&
++			of_property_read_bool(np, "enable_tc30");
++
++	info->data.hvdcp20_ichg_level_threshold = 1000000;
++	info->data.tc30_ichg_level_threshold = 1000000;
++	if (of_property_read_u32(np, "hvdcp20_ichg_level_threshold", &val) >= 0)
++		info->data.hvdcp20_ichg_level_threshold = val;
++	if (of_property_read_u32(np, "tc30_ichg_level_threshold", &val) >= 0)
++		info->data.tc30_ichg_level_threshold = val;
+ 	info->enable_pe_4 = of_property_read_bool(np, "enable_pe_4");
+ 	info->enable_pe_5 = of_property_read_bool(np, "enable_pe_5");
+ 	info->enable_type_c = of_property_read_bool(np, "enable_type_c");
+@@ -4483,6 +4499,9 @@ static int mtk_charger_probe(struct platform_device *pdev)
+ 	if (mtk_pe20_init(info) < 0)
+ 		info->enable_pe_2 = false;
+ 
++	mtk_hv_init(info, &info->hvdcp20, false);
++	mtk_hv_init(info, &info->tc30, true);
++
+ 	if (mtk_pe40_init(info) == false)
+ 		info->enable_pe_4 = false;
+ 
+@@ -4571,6 +4590,10 @@ static void mtk_charger_shutdown(struct platform_device *dev)
+ 		if (ret == -ENOTSUPP)
+ 			mtk_pe_reset_ta_vchr(info);
+ 		pr_debug("%s: reset TA before shutdown\n", __func__);
++	} else if (mtk_hv_is_connect(&info->hvdcp20)) {
++		mtk_hv_reset_ta_vchr(info, &info->hvdcp20);
++	} else if (mtk_hv_is_connect(&info->tc30)) {
++		mtk_hv_reset_ta_vchr(info, &info->tc30);
+ 	}
+ }
+ 
+diff --git a/drivers/power/supply/mediatek/charger/mtk_charger_intf.h b/drivers/power/supply/mediatek/charger/mtk_charger_intf.h
+index ca87dbde1..86bd81993 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_charger_intf.h
++++ b/drivers/power/supply/mediatek/charger/mtk_charger_intf.h
+@@ -30,6 +30,7 @@ struct charger_data;
+ #include "mtk_pe20_intf.h"
+ #include "mtk_pe40_intf.h"
+ #include "mtk_pe50_intf.h"
++#include "mtk_hvdcp_tc30.h"
+ #include "mtk_pdc_intf.h"
+ #include "adapter_class.h"
+ #include "mtk_smartcharging.h"
+@@ -253,6 +254,8 @@ struct charger_custom_data {
+ 	int pe20_ichg_level_threshold;	/* ma */
+ 	int ta_start_battery_soc;
+ 	int ta_stop_battery_soc;
++	int hvdcp20_ichg_level_threshold;
++	int tc30_ichg_level_threshold;
+ 
+ 	/* pe4.0 */
+ 	int pe40_single_charger_input_current;	/* ma */
+@@ -404,6 +407,12 @@ struct charger_manager {
+ 	bool enable_pe_2;
+ 	struct mtk_pe20 pe2;
+ 
++	/* HVDCP2.0 and TC30 */
++	bool enable_hvdcp20;
++	struct mtk_hvdcp hvdcp20;
++	bool enable_tc30;
++	struct mtk_hvdcp tc30;
++
+ 	/* pe 4.0 */
+ 	bool enable_pe_4;
+ 	struct mtk_pe40 pe4;
+diff --git a/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c b/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c
+new file mode 100644
+index 000000000..1459cc5ca
+--- /dev/null
++++ b/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c
+@@ -0,0 +1,375 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * HVDCP2.0 (9 V) and TC30 (7.5 V) fast charging, following the stock X6831
++ * kernel: mtk_hvdcp20_*() and mtk_tc30_*().
++ */
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/pm_wakeup.h>
++#ifdef CONFIG_MTK_PMIC_CHIP_MT6358
++#include <mt6358/mtk_pmic_api.h>
++#endif
++#include "mtk_charger_intf.h"
++
++#define HV_VBUS_ORG		5000000		/* uV */
++#define HVDCP20_VCHR		9000000		/* uV */
++#define TC30_VCHR		7500000		/* uV */
++#define HV_DELTA		1000000		/* uV */
++#define HV_INPUT_CURRENT	2000000		/* uA */
++#define HV_EOC_CURRENT		200000		/* uA */
++#define HV_LEAVE_RETRY_MAX	2
++
++#define hv_name(h)	((h)->is_tc30 ? "tc30" : "hvdcp20")
++
++static int hv_vbus(void)
++{
++	return battery_get_vbus() * 1000;
++}
++
++static void hv_disable_chg2(struct charger_manager *info)
++{
++	bool en = false;
++
++	if (!info->chg2_dev)
++		return;
++
++	charger_dev_is_chip_enabled(info->chg2_dev, &en);
++	if (en) {
++		charger_dev_enable(info->chg2_dev, false);
++		charger_dev_set_eoc_current(info->chg1_dev, HV_EOC_CURRENT);
++	}
++}
++
++static void hv_set_ovp(struct charger_manager *info, bool en)
++{
++	int ret = pmic_enable_hw_vbus_ovp(en);
++
++	if (ret < 0) {
++		chr_err("%s: hw ovp %d failed: %d\n", __func__, en, ret);
++		return;
++	}
++	charger_enable_vbus_ovp(info, en);
++}
++
++int mtk_hv_reset_ta_vchr(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int ret, i;
++
++	if (h->is_tc30)
++		ret = charger_dev_set_tc30_gpio_enable(info->chg1_dev, false);
++	else
++		ret = charger_dev_set_dp_dm_recover(info->chg1_dev);
++	if (ret < 0) {
++		chr_err("%s: %s failed: %d\n", __func__, hv_name(h), ret);
++		return ret;
++	}
++
++	for (i = 0; i < 3; i++) {
++		hv_disable_chg2(info);
++		if (abs(hv_vbus() - h->vbus_org) <= HV_DELTA) {
++			h->is_connect = false;
++			break;
++		}
++	}
++
++	return ret;
++}
++
++/* drive D+/D- so that the adapter raises VBUS */
++static int __hv_set_ta_vchr(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int ret;
++
++	if (h->is_cable_out_occur)
++		return -EIO;
++
++	hv_disable_chg2(info);
++
++	if (h->is_tc30) {
++		ret = charger_dev_set_tc30_gpio_enable(info->chg1_dev, true);
++	} else {
++		ret = charger_dev_set_dp_0_6_v(info->chg1_dev);
++		if (ret >= 0)
++			ret = charger_dev_set_dp_3_0_v(info->chg1_dev, true);
++		if (ret >= 0)
++			ret = charger_dev_set_dm_0_6_v(info->chg1_dev);
++	}
++	if (ret < 0)
++		return ret;
++
++	msleep(250);
++	return ret;
++}
++
++static int hv_set_ta_vchr(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int retry = 0, before, after, ret;
++
++	while (1) {
++		before = hv_vbus();
++		ret = __hv_set_ta_vchr(info, h);
++		after = hv_vbus();
++		chr_err("%s: %s try %d, vbus %d -> %d, ret %d\n", __func__,
++			hv_name(h), retry, before, after, ret);
++
++		if (ret == 0 && abs(after - h->vchr_target) < HV_DELTA)
++			return 0;
++
++		if (h->is_cable_out_occur || retry > 0 ||
++		    mt_get_charger_type() == CHARGER_UNKNOWN ||
++		    !info->enable_hv_charging)
++			return -EIO;
++		retry++;
++	}
++}
++
++static int hv_detect_ta(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int ret;
++
++	ret = pmic_enable_hw_vbus_ovp(false);
++	if (ret < 0)
++		goto err;
++	charger_enable_vbus_ovp(info, false);
++
++	ret = hv_set_ta_vchr(info, h);
++	if (ret < 0) {
++		h->to_check_chr_type = false;
++		goto err;
++	}
++
++	h->is_connect = true;
++	/* stock clears the cable-out flag of every other algorithm here */
++	mtk_pe20_set_is_cable_out_occur(info, false);
++	mtk_pe_set_is_cable_out_occur(info, false);
++	if (h->is_tc30)
++		info->hvdcp20.is_cable_out_occur = false;
++	else
++		info->tc30.is_cable_out_occur = false;
++	chr_info("%s: %s OK\n", __func__, hv_name(h));
++	return ret;
++
++err:
++	h->is_connect = false;
++	mtk_hv_reset_ta_vchr(info, h);
++	hv_set_ovp(info, true);
++	return ret;
++}
++
++static void hv_plugout_reset(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	h->is_connect = false;
++	h->to_check_chr_type = true;
++	h->is_cable_out_occur = false;
++	h->leave_retry = 0;
++	hv_set_ovp(info, true);
++}
++
++int mtk_hv_leave(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int ret;
++
++	if (h->is_tc30 ? !info->enable_tc30 : !info->enable_hvdcp20)
++		return 0;
++
++	ret = mtk_hv_reset_ta_vchr(info, h);
++	if (ret < 0 || h->is_connect) {
++		chr_err("%s: %s failed, is_connect %d, ret %d\n", __func__,
++			hv_name(h), h->is_connect, ret);
++		return ret;
++	}
++
++	hv_set_ovp(info, true);
++	return ret;
++}
++
++void mtk_hv_check_charger(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int soc;
++
++	if (h->is_tc30 ? !info->enable_tc30 : !info->enable_hvdcp20)
++		return;
++	if (!h->is_enabled)
++		return;
++
++	mutex_lock(&h->access_lock);
++	__pm_stay_awake(h->ws);
++
++	if (!h->is_tc30) {
++		charger_dev_set_input_current(info->chg1_dev, 1500000);
++		charger_dev_set_charging_current(info->chg1_dev, 2000000);
++	}
++
++	if (h->is_cable_out_occur)
++		hv_plugout_reset(info, h);
++
++	soc = battery_get_soc();
++	if (!h->to_check_chr_type ||
++	    mt_get_charger_type() != STANDARD_CHARGER ||
++	    soc < info->data.ta_start_battery_soc ||
++	    soc >= info->data.ta_stop_battery_soc)
++		goto out;
++
++	h->is_cable_out_occur = false;
++	h->is_connect = false;
++
++	if (mtk_hv_reset_ta_vchr(info, h) < 0)
++		goto out;
++
++	if (hv_detect_ta(info, h) < 0) {
++		if (!h->is_tc30)
++			mtk_hv_reset_ta_vchr(info, h);
++		goto out;
++	}
++	h->to_check_chr_type = false;
++out:
++	__pm_relax(h->ws);
++	mutex_unlock(&h->access_lock);
++}
++
++static bool hv_should_leave_on_current(struct charger_manager *info,
++				       struct mtk_hvdcp *h)
++{
++	int ibat = battery_get_bat_current() * 100;	/* uA */
++	int thres = h->is_tc30 ? info->data.tc30_ichg_level_threshold :
++				 info->data.hvdcp20_ichg_level_threshold;
++
++	return ibat > 0 && ibat < thres &&
++	       battery_get_soc() > info->data.ta_stop_battery_soc;
++}
++
++/* stock flips the USB LDO trim on every HVDCP2.0 polling cycle */
++static void hvdcp20_toggle_vusb(void)
++{
++#ifdef CONFIG_MTK_PMIC_CHIP_MT6358
++	static bool flip;
++
++	mt6358_upmu_set_rg_vusb_vocal(flip ? 4 : 3);
++	mt6358_upmu_set_rg_vusb_vosel(flip ? 10 : 0);
++	flip = !flip;
++#endif
++}
++
++void mtk_hv_start_algorithm(struct charger_manager *info, struct mtk_hvdcp *h)
++{
++	int vbus, ret = 0;
++
++	if (h->is_tc30 ? !info->enable_tc30 : !info->enable_hvdcp20)
++		return;
++
++	if (!info->enable_hv_charging) {
++		if (h->is_connect)
++			mtk_hv_leave(info, h);
++		h->to_check_chr_type = true;
++		return;
++	}
++	if (!h->is_enabled)
++		return;
++
++	mutex_lock(&h->access_lock);
++	__pm_stay_awake(h->ws);
++	if (!h->is_connect)
++		goto out;
++
++	vbus = hv_vbus();
++
++	/* adapter fell back to 5 V: leave and allow two new detections */
++	if (abs(hv_vbus() - h->vbus_org) < HV_DELTA) {
++		if (++h->leave_retry <= HV_LEAVE_RETRY_MAX)
++			h->to_check_chr_type = true;
++		ret = mtk_hv_leave(info, h);
++		if (!h->is_tc30)
++			goto retune;
++	}
++
++	if (ret >= 0 && hv_should_leave_on_current(info, h))
++		ret = mtk_hv_leave(info, h);
++
++retune:
++	if (ret < 0 || !h->is_connect)
++		goto out;
++
++	if (abs(vbus - h->vchr_target) >= HV_DELTA) {
++		if (hv_set_ta_vchr(info, h) < 0)
++			mtk_hv_leave(info, h);
++	}
++
++	if (!h->is_tc30)
++		hvdcp20_toggle_vusb();
++out:
++	__pm_relax(h->ws);
++	mutex_unlock(&h->access_lock);
++}
++
++bool mtk_hv_is_connect(struct mtk_hvdcp *h)
++{
++	return !h->is_cable_out_occur && h->is_connect;
++}
++
++void mtk_hv_set_charging_current(struct charger_manager *info,
++	struct mtk_hvdcp *h, unsigned int *ichg, unsigned int *aicr)
++{
++	if (!h->is_connect)
++		return;
++
++	*aicr = HV_INPUT_CURRENT;
++	*ichg = info->data.ta_ac_charger_current;
++}
++
++void mtk_hv_set_to_check(struct mtk_hvdcp *h, bool check)
++{
++	mutex_lock(&h->access_lock);
++	h->to_check_chr_type = check;
++	mutex_unlock(&h->access_lock);
++}
++
++void mtk_hv_set_cable_out(struct mtk_hvdcp *h, bool out)
++{
++	mutex_lock(&h->pmic_sync_lock);
++	h->is_cable_out_occur = out;
++	mutex_unlock(&h->pmic_sync_lock);
++}
++
++/* charging was stopped and is running again: allow a new detection */
++void mtk_hv_plug_again(struct charger_manager *info)
++{
++	struct mtk_hvdcp *h[] = { &info->hvdcp20, &info->tc30 };
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(h); i++) {
++		if (h[i]->is_enabled)
++			continue;
++		h[i]->is_enabled = true;
++		mtk_hv_set_to_check(h[i], true);
++	}
++}
++
++void mtk_hv_disable(struct charger_manager *info)
++{
++	if (info->hvdcp20.is_enabled) {
++		info->hvdcp20.is_enabled = false;
++		if (mtk_hv_is_connect(&info->hvdcp20))
++			mtk_hv_reset_ta_vchr(info, &info->hvdcp20);
++	}
++
++	if (info->tc30.is_enabled) {
++		if (mtk_hv_is_connect(&info->tc30))
++			mtk_hv_reset_ta_vchr(info, &info->tc30);
++		msleep(250);
++		info->tc30.is_enabled = false;
++	}
++}
++
++void mtk_hv_init(struct charger_manager *info, struct mtk_hvdcp *h, bool tc30)
++{
++	h->is_tc30 = tc30;
++	h->ws = wakeup_source_register(&info->pdev->dev,
++		tc30 ? "tc30 suspend wakelock" : "hvdcp20 suspend wakelock");
++	mutex_init(&h->access_lock);
++	mutex_init(&h->pmic_sync_lock);
++	h->vbus_org = HV_VBUS_ORG;
++	h->vchr_target = tc30 ? TC30_VCHR : HVDCP20_VCHR;
++	h->to_check_chr_type = true;
++	h->is_enabled = true;
++}
+diff --git a/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.h b/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.h
+new file mode 100644
+index 000000000..e20dbbb81
+--- /dev/null
++++ b/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * HVDCP2.0 and TC30, rebuilt from the disassembly of the stock X6831 kernel
++ * (4.19.191-g5048da07dcbc). Both pull VBUS up through D+/D- levels.
++ */
++#ifndef __MTK_HVDCP_TC30_H
++#define __MTK_HVDCP_TC30_H
++
++#include <linux/mutex.h>
++#include <linux/types.h>
++
++struct charger_manager;
++struct wakeup_source;
++
++struct mtk_hvdcp {
++	struct mutex access_lock;
++	struct mutex pmic_sync_lock;
++	struct wakeup_source *ws;
++	int vbus_org;		/* uV */
++	int vchr_target;	/* uV */
++	int leave_retry;
++	bool is_tc30;
++	bool to_check_chr_type;
++	bool is_cable_out_occur;
++	bool is_connect;
++	bool is_enabled;
++};
++
++#ifdef CONFIG_MTK_HVDCP20_SUPPORT
++void mtk_hv_init(struct charger_manager *info, struct mtk_hvdcp *h, bool tc30);
++void mtk_hv_check_charger(struct charger_manager *info, struct mtk_hvdcp *h);
++void mtk_hv_start_algorithm(struct charger_manager *info, struct mtk_hvdcp *h);
++int mtk_hv_reset_ta_vchr(struct charger_manager *info, struct mtk_hvdcp *h);
++int mtk_hv_leave(struct charger_manager *info, struct mtk_hvdcp *h);
++bool mtk_hv_is_connect(struct mtk_hvdcp *h);
++void mtk_hv_set_charging_current(struct charger_manager *info,
++	struct mtk_hvdcp *h, unsigned int *ichg, unsigned int *aicr);
++void mtk_hv_set_to_check(struct mtk_hvdcp *h, bool check);
++void mtk_hv_set_cable_out(struct mtk_hvdcp *h, bool out);
++void mtk_hv_plug_again(struct charger_manager *info);
++void mtk_hv_disable(struct charger_manager *info);
++#else
++static inline void mtk_hv_init(struct charger_manager *i, struct mtk_hvdcp *h,
++			       bool t) { }
++static inline void mtk_hv_check_charger(struct charger_manager *i,
++					struct mtk_hvdcp *h) { }
++static inline void mtk_hv_start_algorithm(struct charger_manager *i,
++					  struct mtk_hvdcp *h) { }
++static inline int mtk_hv_reset_ta_vchr(struct charger_manager *i,
++				       struct mtk_hvdcp *h) { return 0; }
++static inline int mtk_hv_leave(struct charger_manager *i,
++			       struct mtk_hvdcp *h) { return 0; }
++static inline bool mtk_hv_is_connect(struct mtk_hvdcp *h) { return false; }
++static inline void mtk_hv_set_charging_current(struct charger_manager *i,
++	struct mtk_hvdcp *h, unsigned int *ichg, unsigned int *aicr) { }
++static inline void mtk_hv_set_to_check(struct mtk_hvdcp *h, bool c) { }
++static inline void mtk_hv_set_cable_out(struct mtk_hvdcp *h, bool o) { }
++static inline void mtk_hv_plug_again(struct charger_manager *i) { }
++static inline void mtk_hv_disable(struct charger_manager *i) { }
++#endif
++#endif
+diff --git a/drivers/power/supply/mediatek/charger/mtk_switch_charging.c b/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
+index db8c678af..a2a9919a6 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
++++ b/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
+@@ -94,6 +94,8 @@ static void _disable_all_charging(struct charger_manager *info)
+ 			mtk_pe_reset_ta_vchr(info);
+ 	}
+ 
++	mtk_hv_disable(info);
++
+ 	if (mtk_pe40_get_is_enable(info)) {
+ 		if (mtk_pe40_get_is_connect(info))
+ 			mtk_pe40_end(info, 3, true);
+@@ -306,6 +308,18 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
+ 				info->data.apple_2_1a_charger_current;
+ 	}
+ 
++	/* stock: only the DCP path is overridden by HVDCP2.0 / TC30 */
++	if (info->chr_type == STANDARD_CHARGER &&
++	    !mtk_is_TA_support_pd_pps(info) && !is_typec_adapter(info) &&
++	    !mtk_pdc_check_charger(info)) {
++		mtk_hv_set_charging_current(info, &info->hvdcp20,
++			&pdata->charging_current_limit,
++			&pdata->input_current_limit);
++		mtk_hv_set_charging_current(info, &info->tc30,
++			&pdata->charging_current_limit,
++			&pdata->input_current_limit);
++	}
++
+ 	if (info->enable_sw_jeita) {
+ 		// if (pdata->input_current_limit > info->sw_jeita.cc)
+ 		// 	pdata->input_current_limit = info->sw_jeita.cc;
+@@ -473,9 +487,16 @@ static void swchg_turn_on_charging(struct charger_manager *info)
+ 					info->chg1_data.input_current_limit);
+ 		chr_err("In meta mode, disable charging and set input current limit to 200mA\n");
+ 	} else {
+-		mtk_pe20_start_algorithm(info);
+-		if (mtk_pe20_get_is_connect(info) == false)
+-			mtk_pe_start_algorithm(info);
++		mtk_hv_start_algorithm(info, &info->tc30);
++		if (!mtk_hv_is_connect(&info->tc30)) {
++			mtk_pe20_start_algorithm(info);
++			if (mtk_pe20_get_is_connect(info) == false) {
++				mtk_pe_start_algorithm(info);
++				if (!mtk_pe_get_is_connect(info))
++					mtk_hv_start_algorithm(info,
++							       &info->hvdcp20);
++			}
++		}
+ 
+ 		swchg_select_charging_current_limit(info);
+ 		if (info->chg1_data.input_current_limit == 0
+@@ -510,6 +531,8 @@ static int mtk_switch_charging_plug_out(struct charger_manager *info)
+ 
+ 	mtk_pe20_set_is_cable_out_occur(info, true);
+ 	mtk_pe_set_is_cable_out_occur(info, true);
++	mtk_hv_set_cable_out(&info->hvdcp20, true);
++	mtk_hv_set_cable_out(&info->tc30, true);
+ 	mtk_pdc_plugout(info);
+ 	mtk_pe40_plugout_reset(info);
+ 
+@@ -627,6 +650,8 @@ static int mtk_switch_chr_cc(struct charger_manager *info)
+ 		mtk_pe_set_is_enable(info, true);
+ 		mtk_pe_set_to_check_chr_type(info, true);
+ 	}
++
++	mtk_hv_plug_again(info);
+ 	return 0;
+ }
+ 
+@@ -660,6 +685,7 @@ int mtk_switch_chr_full(struct charger_manager *info)
+ 	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
+ 
+ 	swchgalg->total_charging_time = 0;
++	mtk_hv_leave(info, &info->tc30);
+ 
+ 	/* turn off LED */
+ 
+@@ -675,6 +701,8 @@ int mtk_switch_chr_full(struct charger_manager *info)
+ 		charger_dev_do_event(info->chg1_dev, EVENT_RECHARGE, 0);
+ 		mtk_pe20_set_to_check_chr_type(info, true);
+ 		mtk_pe_set_to_check_chr_type(info, true);
++		mtk_hv_set_to_check(&info->hvdcp20, true);
++		mtk_hv_set_to_check(&info->tc30, true);
+ 		mtk_pe40_set_is_enable(info, true);
+ 		info->enable_dynamic_cv = true;
+ 		get_monotonic_boottime(&swchgalg->charging_begin_time);
+@@ -702,9 +730,16 @@ static int mtk_switch_charging_run(struct charger_manager *info)
+ 
+ 	if (mtk_pdc_check_charger(info) == false &&
+ 	    mtk_is_TA_support_pd_pps(info) == false) {
+-		mtk_pe20_check_charger(info);
+-		if (mtk_pe20_get_is_connect(info) == false)
+-			mtk_pe_check_charger(info);
++		mtk_hv_check_charger(info, &info->tc30);
++		if (!mtk_hv_is_connect(&info->tc30)) {
++			mtk_pe20_check_charger(info);
++			if (mtk_pe20_get_is_connect(info) == false) {
++				mtk_pe_check_charger(info);
++				if (!mtk_pe_get_is_connect(info))
++					mtk_hv_check_charger(info,
++							     &info->hvdcp20);
++			}
++		}
+ 	}
+ 
+ 	do {
+diff --git a/drivers/power/supply/mediatek/charger/rt9471.c b/drivers/power/supply/mediatek/charger/rt9471.c
+index 4a8c9cb74..eff38ce9b 100644
+--- a/drivers/power/supply/mediatek/charger/rt9471.c
++++ b/drivers/power/supply/mediatek/charger/rt9471.c
+@@ -15,6 +15,9 @@
+ #include <linux/interrupt.h>
+ #include <linux/irq.h>
+ #include <linux/of_gpio.h>
++#ifdef CONFIG_MTK_PMIC_CHIP_MT6358
++#include <mt6358/mtk_pmic_api.h>
++#endif
+ #include <linux/delay.h>
+ #include <linux/kthread.h>
+ #include <linux/reboot.h>
+@@ -132,7 +135,7 @@ static struct rt9471_desc rt9471_default_desc = {
+ 	.chg_name = "primary_chg",
+ 	.rm_name = "rt9471",
+ 	.rm_dev_addr = RT9471_DEVICE_ADDR,
+-	.vac_ovp = 6500000,
++	.vac_ovp = 11000000, /* stock X6831 value */
+ 	.mivr = 4500000,
+ 	.aicr = 500000,
+ 	.cv = 4200000,
+@@ -204,6 +207,9 @@ struct rt9471_chip {
+ 	struct rt9471_desc *desc;
+ 	u32 intr_gpio;
+ 	u32 ceb_gpio;
++	int hvdcp20_dp_gpio;
++	int tc30_dm_gpio;
++	bool dm_0_6_v_on;
+ 	int irq;
+ 	u8 irq_mask[RT9471_IRQIDX_MAX];
+ #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
+@@ -304,6 +310,8 @@ RT_REG_DECL(RT9471_REG_MASK0, 1, RT_VOLATILE, {});
+ RT_REG_DECL(RT9471_REG_MASK1, 1, RT_VOLATILE, {});
+ RT_REG_DECL(RT9471_REG_MASK2, 1, RT_VOLATILE, {});
+ RT_REG_DECL(RT9471_REG_MASK3, 1, RT_VOLATILE, {});
++RT_REG_DECL(RT9471_REG_DM_0_6_V, 1, RT_VOLATILE, {});
++RT_REG_DECL(RT9471_REG_DPDM_MANUAL, 1, RT_VOLATILE, {});
+ 
+ static const rt_register_map_t rt9471_rm_map[] = {
+ 	RT_REG(RT9471_REG_OTGCFG),
+@@ -334,6 +342,8 @@ static const rt_register_map_t rt9471_rm_map[] = {
+ 	RT_REG(RT9471_REG_MASK1),
+ 	RT_REG(RT9471_REG_MASK2),
+ 	RT_REG(RT9471_REG_MASK3),
++	RT_REG(RT9471_REG_DM_0_6_V),
++	RT_REG(RT9471_REG_DPDM_MANUAL),
+ };
+ 
+ static struct rt_regmap_fops rt9471_rm_fops = {
+@@ -2844,7 +2854,144 @@ static int rt9471_enable_cable_drop_comp(struct charger_device *chg_dev,
+ 	return rt9471_enable_pump_express(chip, true);
+ }
+ 
++static bool rt9471_hv_gpios_ok(struct rt9471_chip *chip)
++{
++	return gpio_is_valid(chip->hvdcp20_dp_gpio) &&
++	       gpio_is_valid(chip->tc30_dm_gpio);
++}
++
++static int rt9471_hvdcp20_set_dp_0_6_v(struct charger_device *chg_dev)
++{
++	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
++	int ret;
++
++	if (!rt9471_hv_gpios_ok(chip))
++		return -ENODEV;
++
++	/* restart BC1.2, then hold D+ at 0.6 V */
++	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET, 0,
++				     RT9471_BC12_EN_MASK);
++	if (ret < 0)
++		return ret;
++	msleep(500);
++	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET,
++				     RT9471_BC12_EN_MASK, RT9471_BC12_EN_MASK);
++	if (ret < 0)
++		return ret;
++	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET,
++				     RT9471_DP_0_6_V_MASK,
++				     RT9471_DP_0_6_V_MASK);
++	if (ret < 0)
++		return ret;
++	msleep(1800);
++	return 0;
++}
++
++static int rt9471_hvdcp20_set_dp_3_0_v(struct charger_device *chg_dev, bool en)
++{
++	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
++
++	if (!rt9471_hv_gpios_ok(chip))
++		return -ENODEV;
++
++	return gpio_direction_output(chip->hvdcp20_dp_gpio, en);
++}
++
++static int rt9471_hvdcp20_set_dm_0_6_v(struct charger_device *chg_dev)
++{
++	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
++	int ret, ret2;
++
++	ret = rt9471_enable_hidden_mode(chip, true);
++	if (ret < 0)
++		return ret;
++
++	ret = rt9471_i2c_write_byte(chip, RT9471_REG_DPDM_MANUAL, 0x01);
++	if (ret >= 0)
++		ret = rt9471_i2c_write_byte(chip, RT9471_REG_DM_0_6_V, 0x60);
++	if (ret >= 0)
++		chip->dm_0_6_v_on = true;
++
++	ret2 = rt9471_enable_hidden_mode(chip, false);
++	return ret < 0 ? ret : ret2;
++}
++
++static int rt9471_hvdcp20_set_dp_dm_recover(struct charger_device *chg_dev)
++{
++	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
++	int ret, ret2;
++
++	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET, 0,
++				     RT9471_DP_0_6_V_MASK);
++	if (ret < 0 || !chip->dm_0_6_v_on)
++		return ret;
++
++	ret = rt9471_enable_hidden_mode(chip, true);
++	if (ret < 0)
++		return ret;
++	ret = rt9471_i2c_write_byte(chip, RT9471_REG_DPDM_MANUAL, 0x01);
++	if (ret >= 0)
++		ret = rt9471_i2c_write_byte(chip, RT9471_REG_DM_0_6_V, 0x00);
++	if (ret >= 0)
++		ret = rt9471_i2c_write_byte(chip, RT9471_REG_DPDM_MANUAL, 0x00);
++	ret2 = rt9471_enable_hidden_mode(chip, false);
++	if (ret < 0 || ret2 < 0)
++		return ret < 0 ? ret : ret2;
++
++	ret = rt9471_hvdcp20_set_dp_3_0_v(chg_dev, false);
++	if (ret < 0)
++		return ret;
++#ifdef CONFIG_MTK_PMIC_CHIP_MT6358
++	mt6358_upmu_set_rg_vusb_vocal(3);
++	mt6358_upmu_set_rg_vusb_vosel(7);
++#endif
++	chip->dm_0_6_v_on = false;
++	return 0;
++}
++
++static int rt9471_tc30_gpio_enable(struct charger_device *chg_dev, bool en)
++{
++	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
++	int ret;
++
++	if (!rt9471_hv_gpios_ok(chip))
++		return -ENODEV;
++
++	ret = gpio_direction_output(chip->hvdcp20_dp_gpio, en);
++	if (ret < 0)
++		return ret;
++	return gpio_direction_output(chip->tc30_dm_gpio, en);
++}
++
++/* a board without these properties simply gets no HVDCP2.0 / TC30 */
++static void rt9471_hv_gpio_init(struct rt9471_chip *chip)
++{
++	struct device_node *np = chip->dev->of_node;
++
++	chip->hvdcp20_dp_gpio = of_get_named_gpio(np, "hvdcp20_dp_gpio", 0);
++	chip->tc30_dm_gpio = of_get_named_gpio(np, "tc30_dm_gpio", 0);
++
++	if (!rt9471_hv_gpios_ok(chip) ||
++	    devm_gpio_request_one(chip->dev, chip->hvdcp20_dp_gpio,
++				  GPIOF_OUT_INIT_LOW, "hvdcp20_dp_gpio") ||
++	    devm_gpio_request_one(chip->dev, chip->tc30_dm_gpio,
++				  GPIOF_OUT_INIT_LOW, "tc30_dm_gpio")) {
++		dev_notice(chip->dev, "%s no HVDCP2.0/TC30 gpios\n", __func__);
++		chip->hvdcp20_dp_gpio = -1;
++		chip->tc30_dm_gpio = -1;
++	}
++
++	rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET, 0,
++			       RT9471_DP_0_6_V_MASK);
++}
++
+ static struct charger_ops rt9471_chg_ops = {
++	.hvdcp20_set_dp_0_6_v = rt9471_hvdcp20_set_dp_0_6_v,
++	.hvdcp20_set_dp_3_0_v = rt9471_hvdcp20_set_dp_3_0_v,
++	.hvdcp20_set_dm_0_6_v = rt9471_hvdcp20_set_dm_0_6_v,
++	.hvdcp20_set_dp_dm_recover = rt9471_hvdcp20_set_dp_dm_recover,
++	.tc30_gpio_enable = rt9471_tc30_gpio_enable,
++
+ 	/* cable plug in/out for primary charger */
+ 	.plug_in = rt9471_plug_in,
+ 	.plug_out = rt9471_plug_out,
+@@ -3005,6 +3152,8 @@ static int rt9471_probe(struct i2c_client *client,
+ 		goto err_init;
+ 	}
+ 
++	rt9471_hv_gpio_init(chip);
++
+ #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
+ 	if (chip->dev_id == RT9470D_DEVID || chip->dev_id == RT9471D_DEVID) {
+ 		atomic_set(&chip->vbus_gd, false);
+diff --git a/drivers/power/supply/mediatek/charger/rt9471.h b/drivers/power/supply/mediatek/charger/rt9471.h
+index 0d033f3e9..8f5b65554 100644
+--- a/drivers/power/supply/mediatek/charger/rt9471.h
++++ b/drivers/power/supply/mediatek/charger/rt9471.h
+@@ -130,6 +130,11 @@ enum rt9471_reg_addr {
+ 
+ /* ========== INFO 0x0B ============ */
+ #define RT9471_REGRST_MASK	BIT(7)
++
++/* used by stock for HVDCP2.0 */
++#define RT9471_REG_DM_0_6_V	0x4E
++#define RT9471_REG_DPDM_MANUAL	0x4F
++#define RT9471_DP_0_6_V_MASK	BIT(0)	/* in DPDMDET */
+ #define RT9471_DEVID_SHIFT	3
+ #define RT9471_DEVID_MASK	0x78
+ #define RT9471_DEVREV_SHIFT	0
