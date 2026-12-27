@@ -3648,6 +3648,10 @@ void notify_adapter_event(enum adapter_type type, enum adapter_event evt,
 			chr_err("PD Notify Detach\n");
 			pinfo->pd_type = MTK_PD_CONNECT_NONE;
 			mutex_unlock(&pinfo->charger_pd_lock);
+			if (pinfo->enable_pe_5)
+				mtk_pe50_notifier_call(pinfo,
+					MTK_PE50_NOTISRC_TCP,
+					MTK_PD_CONNECT_NONE, NULL);
 			/* reset PE40 */
 			break;
 
@@ -3657,6 +3661,10 @@ void notify_adapter_event(enum adapter_type type, enum adapter_event evt,
 			pinfo->pd_type = MTK_PD_CONNECT_NONE;
 			pinfo->pd_reset = true;
 			mutex_unlock(&pinfo->charger_pd_lock);
+			if (pinfo->enable_pe_5)
+				mtk_pe50_notifier_call(pinfo,
+					MTK_PE50_NOTISRC_TCP,
+					MTK_PD_CONNECT_HARD_RESET, NULL);
 			_wake_up_charger(pinfo);
 			/* reset PE40 */
 			break;
@@ -4379,6 +4387,16 @@ static ssize_t store_sc_test(
 static DEVICE_ATTR(sc_test, 0664,
 	show_sc_test, store_sc_test);
 
+static int dvchg1_dev_event(struct notifier_block *nb, unsigned long event,
+			    void *data)
+{
+	struct charger_manager *info =
+		container_of(nb, struct charger_manager, dvchg1_nb);
+
+	mtk_pe50_notifier_call(info, MTK_PE50_NOTISRC_CHG, event, data);
+	return NOTIFY_DONE;
+}
+
 static int mtk_charger_probe(struct platform_device *pdev)
 {
 	struct charger_manager *info = NULL;
@@ -4488,6 +4506,18 @@ static int mtk_charger_probe(struct platform_device *pdev)
 
 	if (mtk_pe50_init(info) < 0)
 		info->enable_pe_5 = false;
+	if (info->enable_pe_5) {
+		/* no direct charging without the charge pump's fault events */
+		info->dvchg1_dev = get_charger_by_name("primary_divider_chg");
+		if (info->dvchg1_dev) {
+			info->dvchg1_nb.notifier_call = dvchg1_dev_event;
+			register_charger_device_notifier(info->dvchg1_dev,
+							 &info->dvchg1_nb);
+		} else {
+			chr_err("no primary_divider_chg, PE5.0 off\n");
+			info->enable_pe_5 = false;
+		}
+	}
 
 	mtk_pdc_init(info);
 	charger_ftm_init();

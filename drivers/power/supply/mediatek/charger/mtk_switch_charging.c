@@ -103,6 +103,65 @@ static void _disable_all_charging(struct charger_manager *info)
 		mtk_pdc_reset(info);
 }
 
+/*
+ * X6831 PE5.0 (RT9759 direct charging). Stock also derates on PCB and USB
+ * port temperature; that code is not available, so the adapter current stays
+ * capped here. 0 turns PE5.0 off, the hard limit is 2000 mA.
+ */
+#define X6831_PE50_ITA_LIMIT	2000
+static int pe50_ita_max = X6831_PE50_ITA_LIMIT;
+module_param(pe50_ita_max, int, 0644);
+
+static bool swchg_pe50_allowed(struct charger_manager *info)
+{
+	if (!info->enable_pe_5 || pe50_ita_max <= 0 || !info->can_charging)
+		return false;
+	/* only between 15 and 44 degrees, without any thermal limit */
+	if (info->enable_sw_jeita && info->sw_jeita.sm != TEMP_T2_TO_T3)
+		return false;
+	return info->chg1_data.thermal_charging_current_limit == -1 &&
+	       info->chg1_data.thermal_input_current_limit == -1;
+}
+
+static void swchg_pe50_limit(struct charger_manager *info)
+{
+	int ita = min(pe50_ita_max, X6831_PE50_ITA_LIMIT);
+
+	mtk_pe50_thermal_throttling(info, ita * 1000);
+	if (info->enable_sw_jeita)
+		mtk_pe50_set_jeita_vbat_cv(info, info->sw_jeita.cv);
+}
+
+/* stop direct charging and let the switching charger take over */
+static void swchg_pe50_stop(struct charger_manager *info)
+{
+	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
+
+	if (swchgalg->state != CHR_PE50)
+		return;
+	mtk_pe50_stop_algo(info, true);
+	mtk_pe50_set_is_enable(info, true);
+	charger_enable_vbus_ovp(info, true);
+	swchgalg->state = CHR_CC;
+}
+
+static int mtk_switch_chr_pe50(struct charger_manager *info)
+{
+	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
+
+	if (!swchg_pe50_allowed(info)) {
+		swchg_pe50_stop(info);
+		return 1;
+	}
+	if (!mtk_pe50_is_running(info)) {
+		info->pe5.online = false;
+		swchgalg->state = CHR_CC;
+		return 1;
+	}
+	swchg_pe50_limit(info);
+	return 0;
+}
+
 static void swchg_select_charging_current_limit(struct charger_manager *info)
 {
 	struct charger_data *pdata = NULL;
@@ -512,6 +571,8 @@ static int mtk_switch_charging_plug_out(struct charger_manager *info)
 	mtk_pe_set_is_cable_out_occur(info, true);
 	mtk_pdc_plugout(info);
 	mtk_pe40_plugout_reset(info);
+	if (info->enable_pe_5)
+		mtk_pe50_plugout_reset(info);
 
 	return 0;
 }
@@ -522,6 +583,9 @@ static int mtk_switch_charging_do_charging(struct charger_manager *info,
 	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
 
 	chr_err("%s: en:%d %s\n", __func__, en, info->algorithm_name);
+	/* any restart or shutdown of charging ends direct charging first */
+	swchg_pe50_stop(info);
+
 	if (en) {
 		swchgalg->disable_charging = false;
 		swchgalg->state = CHR_CC;
@@ -594,6 +658,16 @@ static int mtk_switch_chr_cc(struct charger_manager *info)
 	charging_time = timespec_sub(time_now, swchgalg->charging_begin_time);
 
 	swchgalg->total_charging_time = charging_time.tv_sec;
+
+	if (swchg_pe50_allowed(info) && mtk_pe50_is_ready(info)) {
+		if (mtk_pe50_start(info) >= 0) {
+			chr_err("enter PE5.0, ita limit %d mA\n", pe50_ita_max);
+			swchgalg->state = CHR_PE50;
+			info->pe5.online = true;
+			swchg_pe50_limit(info);
+			return 0;
+		}
+	}
 
 	if (mtk_pe40_is_ready(info)) {
 		chr_err("enter PE4.0!\n");
@@ -687,7 +761,15 @@ int mtk_switch_chr_full(struct charger_manager *info)
 
 static int mtk_switch_charging_current(struct charger_manager *info)
 {
+	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
+
+	/* PE5.0 owns the switching charger; the next poll checks the limits */
+	if (swchgalg->state == CHR_PE50) {
+		_wake_up_charger(info);
+		return 0;
+	}
 	swchg_select_charging_current_limit(info);
+
 	return 0;
 }
 
@@ -721,6 +803,10 @@ static int mtk_switch_charging_run(struct charger_manager *info)
 
 		case CHR_PE40_CC:
 			ret = mtk_switch_chr_pe40_cc(info);
+			break;
+
+		case CHR_PE50:
+			ret = mtk_switch_chr_pe50(info);
 			break;
 
 		case CHR_BATFULL:

@@ -5,6 +5,7 @@
 - Wi-Fi: standard nl80211 monitor mode on wlan0 (iw, airodump-ng), compile-tested only.
 
 ### Fixed
+- PE5.0 fast charging (RT9759): the charging loop now starts it. Needs a USB PD PPS adapter. Only at 15-44 C without thermal limits, adapter current capped at 2 A (mtk_switch_charging.pe50_ita_max, 0 = off). Compile-tested only, needs testing.
 - Fingerprint: the FocalTech driver now takes its reset, IRQ and power pins from the stock tran_fp device tree node (needs testing).
 - Front camera not detected: added the ov8856ff sensor to the driver search list (needs testing).
 - Flashlight not working: the OCP81375 driver now matches the X6831 device tree (needs testing).

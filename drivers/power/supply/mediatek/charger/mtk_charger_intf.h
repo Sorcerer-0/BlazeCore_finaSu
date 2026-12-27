@@ -71,6 +71,7 @@ do {								\
 #define CHR_ERROR	(0x0006)
 #define	CHR_PE40_INIT	(0x0007)
 #define	CHR_PE40_CC	(0x0008)
+#define	CHR_PE50	(0x0010)
 #define	CHR_PE40_TUNING	(0x0009)
 #define	CHR_PE40_POSTCC	(0x000A)
 #define CHR_PE30	(0x000B)
@@ -411,6 +412,8 @@ struct charger_manager {
 	/* pe 5.0 */
 	bool enable_pe_5;
 	struct mtk_pe50 pe5;
+	struct charger_device *dvchg1_dev;
+	struct notifier_block dvchg1_nb;
 
 	/* type-C*/
 	bool enable_type_c;
