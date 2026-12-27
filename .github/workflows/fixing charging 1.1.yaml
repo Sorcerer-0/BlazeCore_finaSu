@@ -1,48 +1,90 @@
-name: Apply Stock Charging Patch
+name: Apply Stock Charging Patch (patch-2)
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   apply-patch:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: Checkout Sorcerer-0-patch-2
         uses: actions/checkout@v4
         with:
-          ref: lineage-24.0
-          fetch-depth: 0
+          ref: Sorcerer-0-patch-2
+          fetch-depth: 1
 
-      - name: Dry-run and apply patch
+      - name: Define missing hvdcp_type_tmp and usb_otg symbols if undefined
         run: |
-          PATCH=".github/patches/0001-blazecore-stock-charging-mechanism.patch"
-          test -f "$PATCH" || { echo "Patch not found: $PATCH"; exit 1; }
-          patch --dry-run -p1 < "$PATCH"
-          patch -p1 < "$PATCH"
+          python3 - << 'EOF'
+          import re
+          from pathlib import Path
 
-      - name: Enable PE5.0 in defconfig (if present)
-        run: |
-          for cfg in arch/arm64/configs/*x6831*defconfig; do
-            if [ -f "$cfg" ]; then
-              if ! grep -q '^CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' "$cfg"; then
-                sed -i '/^# CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT is not set/d' "$cfg"
-                echo 'CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' >> "$cfg"
-                echo "Updated $cfg"
-              fi
-            fi
-          done
+          chg = Path("drivers/power/supply/mediatek/charger")
+          mc = chg / "mtk_charger.c"
+          mc_txt = mc.read_text()
 
-      - name: Commit and push changes
+          # Inspect declarations across charger/
+          files = list(chg.glob("*.c")) + list(chg.glob("*.h"))
+          all_txt = ""
+          for p in files:
+              t = p.read_text(errors="replace")
+              for sym in ("hvdcp_type_tmp", "usb_otg"):
+                  for i, line in enumerate(t.splitlines(), 1):
+                      if sym in line:
+                          print(f"{p.name}:{i}: {line}")
+              all_txt += "\n" + t
+
+          defs_to_add = []
+
+          def has_non_extern_def(sym):
+              pat = re.compile(rf"(?m)^(?:__weak\s+)?(?:unsigned\s+|signed\s+|const\s+)?(?:int|bool|u8|u16|u32|s32|enum\s+\w+)\s+{sym}\s*(?:=[^;]*)?;")
+              for line in mc_txt.splitlines():
+                  if "extern" in line or "static" in line:
+                      continue
+                  if pat.match(line.strip()):
+                      print(f"Found existing def for {sym} in mtk_charger.c: {line.strip()}")
+                      return True
+              return False
+
+          def detect_type(sym):
+              pat = re.compile(rf"extern\s+((?:unsigned\s+|signed\s+)?(?:int|bool|u8|u16|u32|s32|enum\s+\w+))\s+{sym}\s*;")
+              m = pat.search(all_txt)
+              return m.group(1) if m else "int"
+
+          for sym in ("hvdcp_type_tmp", "usb_otg"):
+              if not has_non_extern_def(sym):
+                  typ = detect_type(sym)
+                  init = "false" if typ == "bool" else "0"
+                  defs_to_add.append(f"__weak {typ} {sym} = {init};")
+
+          if defs_to_add:
+              block = "\n/* Fallback definitions for symbols referenced by charger drivers */\n" + "\n".join(defs_to_add) + "\n"
+              # Insert near top of mtk_charger.c right after last #include
+              lines = mc_txt.splitlines(keepends=True)
+              last_inc = 0
+              for i, line in enumerate(lines):
+                  if line.lstrip().startswith("#include"):
+                      last_inc = i + 1
+              lines.insert(last_inc, block)
+              mc.write_text("".join(lines))
+              print("Added to mtk_charger.c:\n" + block)
+          else:
+              print("No missing definitions needed.")
+          EOF
+
+      - name: Commit, push and trigger fresh build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add drivers/power/supply/mediatek/charger/ arch/arm64/configs/
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-            exit 0
+          git add drivers/power/supply/mediatek/charger/mtk_charger.c
+          if ! git diff --cached --quiet; then
+            git commit -m "charger: define missing hvdcp_type_tmp and usb_otg symbols"
+            git push origin Sorcerer-0-patch-2
           fi
-          git commit -m "charger: apply stock charging mechanism (normal + PE5.0 wiring)"
-          git push origin lineage-24.0
+          gh workflow run finasu.yml -R "$GITHUB_REPOSITORY" --ref Sorcerer-0-patch-2

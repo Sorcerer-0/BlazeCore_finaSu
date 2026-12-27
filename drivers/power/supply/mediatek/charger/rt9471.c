@@ -2010,7 +2010,7 @@ static int rt9471_parse_dt(struct rt9471_chip *chip)
 	if (ret < 0)
 		dev_info(chip->dev, "%s no ichg(%d)\n", __func__, ret);
 
-	ret = of_property_read_u32(np, "ieoc", &desc->ieoc) < 0;
+	ret = of_property_read_u32(np, "ieoc", &desc->ieoc);
 	if (ret < 0)
 		dev_info(chip->dev, "%s no ieoc(%d)\n", __func__, ret);
 
