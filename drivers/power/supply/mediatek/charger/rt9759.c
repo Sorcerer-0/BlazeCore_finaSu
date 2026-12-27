@@ -22,6 +22,10 @@
 /* Information */
 #define RT9759_DRV_VERSION	"2.0.1_MTK"
 #define RT9759_DEVID		0x08
+#define RT9759_DEVID_ALT_0	0x00
+#define RT9759_DEVID_ALT_6	0x06
+#define RT9759_DEVINFO_ALT_51	0x51
+#define RT9759_DEVID_STOCK_MASK	((1 << 0) | (1 << 6) | (1 << 8)) /* 0x141 */
 
 /* Registers */
 #define RT9759_REG_VBATOVP	0x00
@@ -1762,6 +1766,8 @@ static int rt9759_check_devinfo(struct i2c_client *client, u8 *chip_rev,
 				enum rt9759_type *type)
 {
 	int ret;
+	int id;
+	bool stock_match = false;
 
 	ret = i2c_smbus_read_byte_data(client, RT9759_REG_DEVINFO);
 	if (ret < 0) {
@@ -1769,7 +1775,25 @@ static int rt9759_check_devinfo(struct i2c_client *client, u8 *chip_rev,
 			__func__, RT9759_REG_DEVINFO, ret);
 		return ret;
 	}
-	if ((ret & RT9759_DEVID_MASK) != RT9759_DEVID) {
+
+	dev_info(&client->dev, "%s devinfo=0x%02X\n", __func__, ret);
+
+	id = ret & RT9759_DEVID_MASK;
+	if (id == RT9759_DEVID_ALT_6) {
+		/* stock CY-X6831-V7520: flag_id6 (offset +0xd9) */
+		stock_match = true;
+	} else {
+		/* stock CY-X6831-V7520: flag_id0 (+0xd7) if id == 0x00 */
+		if (ret == RT9759_DEVINFO_ALT_51) {
+			/* stock CY-X6831-V7520: flag_51 (offset +0xd8) */
+			stock_match = true;
+		} else if (id <= RT9759_DEVID &&
+			   ((1 << id) & RT9759_DEVID_STOCK_MASK)) {
+			stock_match = true;
+		}
+	}
+
+	if (!stock_match) {
 		dev_err(&client->dev,
 			"%s devid mismatch: reg=0x%02X raw=0x%02X exp=0x%02X\n",
 			__func__, RT9759_REG_DEVINFO, ret, RT9759_DEVID);
