@@ -339,6 +339,10 @@ int chr_get_debug_level(void)
 #ifdef MTK_CHARGER_EXP
 #include <linux/string.h>
 
+/* Fallback definitions for symbols referenced by charger drivers */
+__weak enum hvdcp_status hvdcp_type_tmp = 0;
+__weak bool usb_otg = false;
+
 char chargerlog[1000];
 #define LOG_LENGTH 500
 int chargerlog_level = 10;
