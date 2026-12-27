@@ -17,34 +17,145 @@ jobs:
           ref: Sorcerer-0-patch-2
           fetch-depth: 0
 
-      - name: Apply patch
+      - name: Apply idempotent charging & PE5.0 fixes
         run: |
-          PATCH="0001-blazecore-stock-charging-mechanism.patch"
-          test -f "$PATCH" || PATCH=".github/patches/0001-blazecore-stock-charging-mechanism.patch"
-          if [ -f "$PATCH" ]; then
-            patch --dry-run -p1 < "$PATCH"
-            patch -p1 < "$PATCH"
-          else
-            echo "::warning::Patch file not found; continuing with Makefile & header fixes."
-          fi
+          python3 - << 'EOF'
+          import re
+          from pathlib import Path
 
-      - name: Fix mtk_pe50.o and align prop_chgalgo_class.h path
-        run: |
-          CHG_DIR="drivers/power/supply/mediatek/charger"
-          sed -i 's/mtk_pe50_intf\.o mtk_pe50\.o/mtk_pe50_intf.o/' "$CHG_DIR/Makefile"
+          chg = Path("drivers/power/supply/mediatek/charger")
 
-          if [ -f "drivers/misc/mediatek/include/mt-plat/v1/prop_chgalgo_class.h" ]; then
-            TARGET="mt-plat/v1/prop_chgalgo_class.h"
-          elif [ -f "drivers/misc/mediatek/include/mt-plat/prop_chgalgo_class.h" ]; then
-            TARGET="mt-plat/prop_chgalgo_class.h"
-          else
-            echo "::error::prop_chgalgo_class.h not found anywhere under drivers/misc/mediatek/include/mt-plat/"
-            exit 1
-          fi
-          echo "Using header: <$TARGET>"
-          for f in "$CHG_DIR"/mtk_pe50_intf.c "$CHG_DIR"/prop_chgalgo_class.c "$CHG_DIR"/pca_*.c; do
-            [ -f "$f" ] && sed -i "s|<mt-plat/\(v1/\)\?prop_chgalgo_class\.h>|<$TARGET>|g" "$f"
-          done
+          # 1. Makefile: drop v2 mtk_pe50.o and guard smb1351-charger.o
+          mk = chg / "Makefile"
+          txt = mk.read_text()
+          txt = txt.replace("mtk_pe50_intf.o mtk_pe50.o", "mtk_pe50_intf.o")
+          txt = re.sub(
+              r"(?m)^#obj-\$\(CONFIG_SMB1351_USB_CHARGER\)\s*\+=\s*smb1351-charger\.o\nobj-y\s*\+=\s*smb1351-charger\.o",
+              "obj-$(CONFIG_SMB1351_USB_CHARGER) += smb1351-charger.o",
+              txt,
+          )
+          mk.write_text(txt)
+          print("OK: Makefile")
+
+          # 2. Align prop_chgalgo_class.h include path
+          if Path("drivers/misc/mediatek/include/mt-plat/v1/prop_chgalgo_class.h").is_file():
+              target = "mt-plat/v1/prop_chgalgo_class.h"
+          elif Path("drivers/misc/mediatek/include/mt-plat/prop_chgalgo_class.h").is_file():
+              target = "mt-plat/prop_chgalgo_class.h"
+          else:
+              raise SystemExit("ERROR: prop_chgalgo_class.h not found under drivers/misc/mediatek/include/mt-plat/")
+          print(f"Using header: <{target}>")
+          for p in [chg / "mtk_pe50_intf.c", chg / "prop_chgalgo_class.c", *chg.glob("pca_*.c")]:
+              if p.is_file():
+                  s = p.read_text()
+                  s2 = re.sub(r"<mt-plat/(?:v1/)?prop_chgalgo_class\.h>", f"<{target}>", s)
+                  if s2 != s:
+                      p.write_text(s2)
+                      print(f"Aligned header in {p.name}")
+
+          # 3. mtk_charger.c: wire PE5.0 + respect DT max_charger_voltage
+          mc = chg / "mtk_charger.c"
+          s = mc.read_text()
+          if "mtk_pe50_plugout_reset(info);" not in s:
+              s = s.replace(
+                  "mtk_pe40_plugout_reset(info);\n\t\t\tinfo->pd_reset = false;",
+                  "mtk_pe40_plugout_reset(info);\n\t\t\tmtk_pe50_plugout_reset(info);\n\t\t\tinfo->pd_reset = false;",
+                  1,
+              )
+          if 'of_property_read_bool(np, "enable_pe_5")' not in s:
+              s = s.replace(
+                  'info->enable_pe_4 = of_property_read_bool(np, "enable_pe_4");',
+                  'info->enable_pe_4 = of_property_read_bool(np, "enable_pe_4");\n\tinfo->enable_pe_5 = of_property_read_bool(np, "enable_pe_5");',
+                  1,
+              )
+          s = s.replace("\tinfo->data.max_charger_voltage = 10500000;\n", "")
+          if "mtk_pe50_init(info)" not in s:
+              s = s.replace(
+                  "if (mtk_pe40_init(info) == false)\n\t\tinfo->enable_pe_4 = false;",
+                  "if (mtk_pe40_init(info) == false)\n\t\tinfo->enable_pe_4 = false;\n\n\tif (mtk_pe50_init(info) < 0)\n\t\tinfo->enable_pe_5 = false;",
+                  1,
+              )
+          mc.write_text(s)
+          print("OK: mtk_charger.c")
+
+          # 4. rt9759.c: WDT 30s + dev_err logs in rt9759_check_devinfo()
+          r97 = chg / "rt9759.c"
+          s = r97.read_text()
+          s = s.replace("500000, 1000000, 5000000, 3000000,", "500000, 1000000, 5000000, 30000000,")
+          if "devid mismatch" not in s:
+              old_dev = """\tret = i2c_smbus_read_byte_data(client, RT9759_REG_DEVINFO);
+          \tif (ret < 0)
+          \t\treturn ret;
+          \tif ((ret & RT9759_DEVID_MASK) != RT9759_DEVID)
+          \t\treturn -ENODEV;
+          \t*chip_rev = (ret & RT9759_DEVREV_MASK) >> RT9759_DEVREV_SHFT;
+
+          \tret = i2c_smbus_read_byte_data(client, RT9759_REG_CHGCTRL1);
+          \tif (ret < 0)
+          \t\treturn ret;"""
+              new_dev = """\tret = i2c_smbus_read_byte_data(client, RT9759_REG_DEVINFO);
+          \tif (ret < 0) {
+          \t\tdev_err(&client->dev, "%s read DEVINFO(0x%02X) fail(%d)\\n",
+          \t\t\t__func__, RT9759_REG_DEVINFO, ret);
+          \t\treturn ret;
+          \t}
+          \tif ((ret & RT9759_DEVID_MASK) != RT9759_DEVID) {
+          \t\tdev_err(&client->dev,
+          \t\t\t"%s devid mismatch: reg=0x%02X raw=0x%02X exp=0x%02X\\n",
+          \t\t\t__func__, RT9759_REG_DEVINFO, ret, RT9759_DEVID);
+          \t\treturn -ENODEV;
+          \t}
+          \t*chip_rev = (ret & RT9759_DEVREV_MASK) >> RT9759_DEVREV_SHFT;
+
+          \tret = i2c_smbus_read_byte_data(client, RT9759_REG_CHGCTRL1);
+          \tif (ret < 0) {
+          \t\tdev_err(&client->dev, "%s read CHGCTRL1(0x%02X) fail(%d)\\n",
+          \t\t\t__func__, RT9759_REG_CHGCTRL1, ret);
+          \t\treturn ret;
+          \t}"""
+              if old_dev in s:
+                  s = s.replace(old_dev, new_dev, 1)
+          r97.write_text(s)
+          print("OK: rt9759.c")
+
+          # 5. rt9471.c: ieoc DT parse bug + pe20=true for ta20 & cable_drop_comp
+          r94 = chg / "rt9471.c"
+          s = r94.read_text()
+          s = s.replace(
+              'ret = of_property_read_u32(np, "ieoc", &desc->ieoc) < 0;',
+              'ret = of_property_read_u32(np, "ieoc", &desc->ieoc);',
+          )
+          for fn in ("rt9471_send_ta20_current_pattern", "rt9471_enable_cable_drop_comp"):
+              m = re.search(rf"(static int {fn}\([^)]*\)\s*\{{.*?\n\}})", s, re.S)
+              if m:
+                  body = m.group(1)
+                  new_body = body.replace("rt9471_enable_pump_express(chip, false);", "rt9471_enable_pump_express(chip, true);")
+                  if new_body != body:
+                      s = s.replace(body, new_body, 1)
+          r94.write_text(s)
+          print("OK: rt9471.c")
+
+          # 6. mtk_switch_charging.c: disable AICL, stock DCP limit, temp>=42
+          sw = chg / "mtk_switch_charging.c"
+          s = sw.read_text()
+          s = re.sub(
+              r"if \(info->battery_temp >= 35\)",
+              "if (info->battery_temp >= 42)",
+              s,
+          )
+          s = re.sub(
+              r"(/\* AICL \*/\s*)if \(!mtk_pe20_get_is_connect\(info\).*?\n\t\}",
+              r"\1pdata->input_current_limit_by_aicl = -1;",
+              s,
+              flags=re.S,
+          )
+          s = s.replace(
+              "case POWER_SUPPLY_TYPE_USB_DCP:\n\t\tdefault:\n\t\t\tpdata->input_current_limit =\n\t\t\tinfo->data.ac_charger_input_current;\n\t\t\tpdata->charging_current_limit = 2000000;",
+              "case POWER_SUPPLY_TYPE_USB_DCP:\n\t\tdefault:\n\t\t\tpdata->input_current_limit =\n\t\t\t\tinfo->data.ac_charger_input_current;\n\t\t\tpdata->charging_current_limit =\n\t\t\t\tinfo->data.ac_charger_current;",
+          )
+          sw.write_text(s)
+          print("OK: mtk_switch_charging.c")
+          EOF
 
       - name: Enable PE5.0 in defconfig
         run: |
@@ -52,15 +163,19 @@ jobs:
             if [ -f "$cfg" ] && ! grep -q '^CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' "$cfg"; then
               sed -i '/^# CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT is not set/d' "$cfg"
               echo 'CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' >> "$cfg"
+              echo "Enabled PE5.0 in $cfg"
             fi
           done
 
-      - name: Commit, push and trigger build
+      - name: Remove leftover root patch, commit, push and trigger build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f "0001-blazecore-stock-charging-mechanism.patch" ]; then
+            git rm -q "0001-blazecore-stock-charging-mechanism.patch"
+          fi
           git add drivers/power/supply/mediatek/charger/ arch/arm64/configs/
           if ! git diff --cached --quiet; then
             git commit -m "charger: fix mtk_pe50 build and apply stock charging mechanism"
