@@ -1,0 +1,48 @@
+name: Apply Stock Charging Patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply-patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: lineage-24.0
+          fetch-depth: 0
+
+      - name: Dry-run and apply patch
+        run: |
+          PATCH=".github/patches/0001-blazecore-stock-charging-mechanism.patch"
+          test -f "$PATCH" || { echo "Patch not found: $PATCH"; exit 1; }
+          patch --dry-run -p1 < "$PATCH"
+          patch -p1 < "$PATCH"
+
+      - name: Enable PE5.0 in defconfig (if present)
+        run: |
+          for cfg in arch/arm64/configs/*x6831*defconfig; do
+            if [ -f "$cfg" ]; then
+              if ! grep -q '^CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' "$cfg"; then
+                sed -i '/^# CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT is not set/d' "$cfg"
+                echo 'CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' >> "$cfg"
+                echo "Updated $cfg"
+              fi
+            fi
+          done
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add drivers/power/supply/mediatek/charger/ arch/arm64/configs/
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "charger: apply stock charging mechanism (normal + PE5.0 wiring)"
+          git push origin lineage-24.0
