@@ -17,61 +17,65 @@ jobs:
           ref: Sorcerer-0-patch-2
           fetch-depth: 1
 
-      - name: Align all mt-plat vs mt-plat/v1 headers for charger & PE5.0
+      - name: Define missing hvdcp_type_tmp and usb_otg symbols if undefined
         run: |
           python3 - << 'EOF'
           import re
           from pathlib import Path
 
-          inc = Path("drivers/misc/mediatek/include")
           chg = Path("drivers/power/supply/mediatek/charger")
+          mc = chg / "mtk_charger.c"
+          mc_txt = mc.read_text()
 
-          targets = [
-              chg / "mtk_pe50_intf.c",
-              chg / "mtk_pe50_intf.h",
-              chg / "prop_chgalgo_class.c",
-              *chg.glob("pca_*.c"),
-          ]
+          # Inspect declarations across charger/
+          files = list(chg.glob("*.c")) + list(chg.glob("*.h"))
+          all_txt = ""
+          for p in files:
+              t = p.read_text(errors="replace")
+              for sym in ("hvdcp_type_tmp", "usb_otg"):
+                  for i, line in enumerate(t.splitlines(), 1):
+                      if sym in line:
+                          print(f"{p.name}:{i}: {line}")
+              all_txt += "\n" + t
 
-          pat = re.compile(r'#include\s*<mt-plat/(?:v1/)?([A-Za-z0-9_.-]+\.h)>')
-          for p in targets:
-              if not p.is_file():
-                  continue
-              orig = p.read_text()
-              changed = []
-              def repl(m):
-                  hdr = m.group(1)
-                  v1_path = inc / "mt-plat" / "v1" / hdr
-                  base_path = inc / "mt-plat" / hdr
-                  if base_path.is_file():
-                      new_inc = f'#include <mt-plat/{hdr}>'
-                  elif v1_path.is_file():
-                      new_inc = f'#include <mt-plat/v1/{hdr}>'
-                  else:
-                      return m.group(0)
-                  if new_inc != m.group(0):
-                      changed.append(f"{m.group(0)} -> {new_inc}")
-                  return new_inc
-              updated = pat.sub(repl, orig)
-              if updated != orig:
-                  p.write_text(updated)
-                  print(f"Updated {p.name}:")
-                  for c in changed:
-                      print(f"  {c}")
-              else:
-                  print(f"Unchanged: {p.name}")
+          defs_to_add = []
+
+          def has_non_extern_def(sym):
+              pat = re.compile(rf"(?m)^(?:unsigned\s+|signed\s+|const\s+|static\s+)?(?:int|bool|u8|u16|u32|s32|enum\s+\w+)\s+{sym}\s*(?:=[^;]*)?;")
+              for p in chg.glob("*.c"):
+                  for line in p.read_text(errors="replace").splitlines():
+                      if "extern" in line:
+                          continue
+                      if pat.match(line.strip()):
+                          print(f"Found existing def for {sym} in {p.name}: {line.strip()}")
+                          return True
+              return False
+
+          def detect_type(sym):
+              pat = re.compile(rf"extern\s+((?:unsigned\s+|signed\s+)?(?:int|bool|u8|u16|u32|s32|enum\s+\w+))\s+{sym}\s*;")
+              m = pat.search(all_txt)
+              return m.group(1) if m else "int"
+
+          for sym in ("hvdcp_type_tmp", "usb_otg"):
+              if not has_non_extern_def(sym):
+                  typ = detect_type(sym)
+                  init = "false" if typ == "bool" else "0"
+                  defs_to_add.append(f"{typ} {sym} = {init};")
+
+          if defs_to_add:
+              block = "\n/* Fallback definitions for symbols referenced by charger drivers */\n" + "\n".join(defs_to_add) + "\n"
+              # Insert near top of mtk_charger.c right after last #include
+              lines = mc_txt.splitlines(keepends=True)
+              last_inc = 0
+              for i, line in enumerate(lines):
+                  if line.lstrip().startswith("#include"):
+                      last_inc = i + 1
+              lines.insert(last_inc, block)
+              mc.write_text("".join(lines))
+              print("Added to mtk_charger.c:\n" + block)
+          else:
+              print("No missing definitions needed.")
           EOF
-
-      - name: Ensure Makefile & defconfig PE5.0 settings
-        run: |
-          CHG_DIR="drivers/power/supply/mediatek/charger"
-          sed -i 's/mtk_pe50_intf\.o mtk_pe50\.o/mtk_pe50_intf.o/' "$CHG_DIR/Makefile"
-          for cfg in arch/arm64/configs/*x6831*defconfig; do
-            if [ -f "$cfg" ] && ! grep -q '^CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' "$cfg"; then
-              sed -i '/^# CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT is not set/d' "$cfg"
-              echo 'CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' >> "$cfg"
-            fi
-          done
 
       - name: Commit, push and trigger fresh build
         env:
@@ -79,9 +83,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add drivers/power/supply/mediatek/charger/ arch/arm64/configs/
+          git add drivers/power/supply/mediatek/charger/mtk_charger.c
           if ! git diff --cached --quiet; then
-            git commit -m "charger: align v1 mt-plat headers for pca_* / PE5.0"
+            git commit -m "charger: define missing hvdcp_type_tmp and usb_otg symbols"
             git push origin Sorcerer-0-patch-2
           fi
           gh workflow run finasu.yml -R "$GITHUB_REPOSITORY" --ref Sorcerer-0-patch-2
