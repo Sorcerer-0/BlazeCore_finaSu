@@ -1,11 +1,17 @@
 name: Apply patch and build
+run-name: ${{ inputs.run_name || inputs.message }}
 
 on:
   workflow_dispatch:
     inputs:
+      run_name:
+        description: Workflow run name (optional - blank রাখলে commit message ব্যবহার হবে)
+        required: false
+        type: string
       message:
         description: Commit message
         required: true
+        type: string
         default: "input: kpd: fix short power press in power-off charging"
 
 permissions:
