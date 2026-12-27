@@ -339,10 +339,6 @@ int chr_get_debug_level(void)
 #ifdef MTK_CHARGER_EXP
 #include <linux/string.h>
 
-/* Fallback definitions for symbols referenced by charger drivers */
-__weak enum hvdcp_status hvdcp_type_tmp = 0;
-__weak bool usb_otg = false;
-
 char chargerlog[1000];
 #define LOG_LENGTH 500
 int chargerlog_level = 10;
@@ -4616,3 +4612,6 @@ module_exit(mtk_charger_exit);
 MODULE_AUTHOR("wy.chuang <wy.chuang@mediatek.com>");
 MODULE_DESCRIPTION("MTK Charger Driver");
 MODULE_LICENSE("GPL");
+/* Fallback definitions for symbols referenced by charger drivers */
+__weak enum hvdcp_status hvdcp_type_tmp = 0;
+__weak bool usb_otg = false;
