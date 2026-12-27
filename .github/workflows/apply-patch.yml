@@ -1,5 +1,5 @@
-name: Apply patch and build
-run-name: ${{ inputs.message || 'Apply patch and build' }}
+name: Apply patch
+run-name: ${{ inputs.message || 'Apply patch' }}
 
 on:
   workflow_dispatch:
@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   apply:
@@ -72,8 +71,3 @@ jobs:
           git commit -m "$MSG"
           git pull --rebase
           git push
-
-      - name: Start kernel build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run finasu.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
