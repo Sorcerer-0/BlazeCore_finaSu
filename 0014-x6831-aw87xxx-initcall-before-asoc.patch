@@ -1,0 +1,12 @@
+diff --git a/sound/soc/mediatek/aw87xxx/aw87xxx.c b/sound/soc/mediatek/aw87xxx/aw87xxx.c
+--- a/sound/soc/mediatek/aw87xxx/aw87xxx.c	2026-12-27 19:02:39.816069440 +0000
++++ b/sound/soc/mediatek/aw87xxx/aw87xxx.c	2026-12-27 19:02:39.819069440 +0000
+@@ -1850,7 +1850,7 @@
+ 	i2c_del_driver(&aw87xxx_i2c_driver);
+ }
+ 
+-module_init(aw87xxx_pa_init);
++subsys_initcall(aw87xxx_pa_init);
+ module_exit(aw87xxx_pa_exit);
+ 
+ MODULE_AUTHOR("<zhaozhongbo@awinic.com>");
