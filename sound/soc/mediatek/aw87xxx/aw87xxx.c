@@ -1850,7 +1850,7 @@ static void __exit aw87xxx_pa_exit(void)
 	i2c_del_driver(&aw87xxx_i2c_driver);
 }
 
-module_init(aw87xxx_pa_init);
+subsys_initcall(aw87xxx_pa_init);
 module_exit(aw87xxx_pa_exit);
 
 MODULE_AUTHOR("<zhaozhongbo@awinic.com>");
