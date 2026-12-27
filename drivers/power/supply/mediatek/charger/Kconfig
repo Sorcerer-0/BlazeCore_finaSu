@@ -205,6 +205,36 @@ config RT_PROP_CHGALGO
 	  Say N to disable
 	  Richtek Proprietary charging algorithm
 
+config CHARGER_RFC_TA
+	bool "Richtek RFC TA I2C transport driver"
+	depends on I2C
+	help
+	  Low-level I2C transport driver for the Richtek "RFC TA"
+	  proprietary fast-charge adapter chip used on some Transsion
+	  devices. Does NOT implement the stock SHA-256 adapter
+	  authentication secret -- see rfc_ta.c for why. Only useful
+	  together with RT_PROP_CHGALGO_RFC_TA and TRAN_CHARGER_USB_SWITCH.
+
+config RT_PROP_CHGALGO_RFC_TA
+	bool "Richtek RFC TA prop_chgalgo glue"
+	depends on RT_PROP_CHGALGO && CHARGER_RFC_TA
+	help
+	  Registers the rfc_ta device as a prop_chgalgo TA named
+	  "pca_ta_rfc" so mtk_pe50/pca_dv2_algo can select it via the
+	  support_ta devicetree property. Since authentication is not
+	  implemented, this TA will never actually be selected unless you
+	  supply your own authenticate_ta() -- leave "pca_ta_rfc" out of
+	  support_ta and rely on pca_ta_pps instead unless you have done so.
+
+config TRAN_CHARGER_USB_SWITCH
+	bool "Transsion USB/I2C bus switch for RFC adapter detection"
+	depends on PINCTRL
+	help
+	  GPIO/pinctrl based bus-mux and BC1.2 presence-detect driver
+	  ("tran,usb_switch") that decides whether the shared D+/D- or
+	  I2C8 lines should route to the normal charger IC or to an
+	  attached rfc_ta chip.
+
 config MTK_CHARGER_UNLIMITED
 	bool "MediaTek Charger Unlimited"
 	default n

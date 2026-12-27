@@ -35,6 +35,9 @@ obj-$(CONFIG_MTK_HVDCP20_SUPPORT) += mtk_hvdcp_tc30.o
 obj-$(CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT)	+= mtk_pe50_intf.o
 obj-$(CONFIG_RT_PROP_CHGALGO) += prop_chgalgo_class.o pca_pps_ta.o \
 				 pca_mtk_chg.o pca_dv2_algo.o
+obj-$(CONFIG_CHARGER_RFC_TA) += rfc_ta.o
+obj-$(CONFIG_RT_PROP_CHGALGO_RFC_TA) += pca_rfc_ta.o
+obj-$(CONFIG_TRAN_CHARGER_USB_SWITCH) += tran_usb_switch.o
 obj-$(CONFIG_CHARGER_RT9465) += rt9465.o
 obj-$(CONFIG_CHARGER_RT9466) += rt9466.o
 obj-$(CONFIG_CHARGER_RT9458) += rt9458.o

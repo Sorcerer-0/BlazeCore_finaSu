@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <dt-bindings/pinctrl/mt6768-pinfunc.h>
 /*
  * x6831 fast-charge additions: rt9759 charge pump + PE 5.0 (dv2) + rfc_ta.
  *
@@ -7,24 +8,34 @@
  * from stock's hex to decimal. They are the manufacturer's own safety
  * limits for this battery/board, not guessed numbers.
  *
- * Bus placement:
- *  - rt9759 is put on &i2c7, the SAME bus as rt9471 in THIS repo's
- *    rt9471.dtsi (stock calls that bus "i2c5", but stock's alias names
- *    don't carry over 1:1 to this tree's aliases -- what matters is that
- *    rt9471 on &i2c7 is confirmed working on the real device, and stock
- *    always wires rt9471 + rt9759 on the same physical bus).
+ * UPDATE: real dtbo.img for this phone was now decompiled
+ * (dtbo_0.dts, fragments 27-31). This confirmed/replaced every GPIO and
+ * I2C placeholder below. Stock's own DT fixups (__fixups__ node) give
+ * the ground truth bus placement directly:
+ *   i2c5  -> fragment@30 (rt-swchg@53, i.e. rt9471) AND fragment@31
+ *            (rt9759_master@66)  => stock puts rt9471 + rt9759 on the
+ *            SAME physical bus, as expected.
+ *   i2c8  -> fragment@29 (rfc_ta@1b)  => confirms the i2c8 guess below.
+ *   odm   -> fragment@27 (usb_switch) and fragment@32 (pca_rfc_ta/mtk_pe50)
+ *
+ * Bus placement in THIS repo:
+ *  - rt9759 stays on &i2c7, the SAME bus as rt9471 in THIS repo's
+ *    rt9471.dtsi. Stock's logical alias is "i2c5", but stock's alias
+ *    *numbers* don't carry over 1:1 to this tree's aliases -- what
+ *    matters, and what both stock and this repo agree on, is that
+ *    rt9471 + rt9759 share one physical bus. Since rt9471 on &i2c7 is
+ *    already confirmed working on the real device in this repo, rt9759
+ *    goes on &i2c7 too. (No change from before; dtbo.img just confirmed
+ *    the same-bus relationship stock uses.)
  *  - rfc_ta is placed on &i2c8 (this repo DOES have a separate i2c8
- *    controller, matching stock's label). This one is NOT yet confirmed
- *    against this repo's actual wiring -- see the TODO below.
+ *    controller, matching stock's label) -- CONFIRMED by dtbo.img.
  *
  * IMPORTANT correction from reading rt9759.c directly: rt9759,intr-gpios
  * is NOT optional. rt9759_parse_dt() calls devm_gpiod_get(..., "rt9759,intr",
  * GPIOD_IN) for the master charger and returns -EPROBE_DEFER/-ENOENT if it's
- * missing -- the whole driver will fail to probe without it. So gpio 4 is
- * kept below (the stock value). Unlike the i2c bus numbers, raw MTK GPIO
- * numbers are tied to physical SoC pads, so they're much more likely (not
- * guaranteed) to carry over correctly between stock and this tree than the
- * i2c logical aliases are.
+ * missing -- the whole driver will fail to probe without it. gpio 4 below
+ * is CONFIRMED against dtbo.img (fragment@31: rt9759,intr-gpios = <&pio 4 0>),
+ * matching the value already used here.
  */
 
 &i2c7 {
@@ -60,9 +71,11 @@
 	};
 };
 
-/* TODO: confirm this is really the rfc_ta chip's bus before relying on it.
- * Read-only test first (CRC/identity read), do NOT enable fast-charge
- * output until this is confirmed on-device.
+/* Bus CONFIRMED by dtbo.img fixups (i2c8 -> fragment@29 -> rfc_ta@1b).
+ * Still do a read-only test first (CRC/identity read over the transport
+ * in rfc_ta.c) before trusting telemetry from it on hardware you haven't
+ * tested -- confirmed bus placement is not the same as confirmed silicon
+ * behavior.
  */
 &i2c8 {
 	rfc_ta@1b {
@@ -111,27 +124,121 @@
 		swchg_off_vbat = <4250>;
 		force_ta_cv_vbat = <4400>;
 		chg_time_max = <5400>;
-		support_ta = "pca_ta_pps", "pca_ta_rfc";
+		/* Stock lists "pca_ta_rfc" here too. Leave it OUT unless you
+		 * have implemented your own rfc_ta authenticate_ta() (see
+		 * drivers/power/supply/mediatek/charger/rfc_ta.c): without
+		 * real authentication the TA is never actually selected
+		 * anyway (pca_rfc_ta.c returns -ENODEV from
+		 * authenticate_ta() by design), so pca_ta_pps alone already
+		 * gives the same fast-charge power via standard USB-PD PPS.
+		 */
+		support_ta = "pca_ta_pps";
 		allow_not_check_ta_status;
 		idvchg_pps_term = <1200>;
 		game_limit_ita = <1500>;
 	};
+
+	/* tran_usb_switch: optional. Only needed if you want the rfc_ta
+	 * I2C bus to be probed/telemetry-read at all (e.g. for debugging
+	 * or a future real authenticate_ta()). It is NOT required for
+	 * fast charging to work, since support_ta above omits pca_ta_rfc --
+	 * that line does not change just because this node is now enabled.
+	 *
+	 * GPIO numbers and pinmux encodings below are now REAL, taken
+	 * directly from this phone's dtbo.img (fragment@27 "usb_switch",
+	 * fragment@28 pinctrl states), not guessed:
+	 *   rfc,sda8_gpio = GPIO112 (0x70)   rfc,scl8_gpio = GPIO110 (0x6e)
+	 *   mux control pin = GPIO151 (0x97), toggled low/high in two
+	 *     back-to-back pinctrl passes (stock's own "1"/"2" suffixed
+	 *     states use the identical pinmux value for both passes --
+	 *     this is stock's actual DT, not a copy/paste shortcut taken
+	 *     here).
+	 *   GPIO110/112 are dual-function: pinmux func 0 = plain GPIO
+	 *     (used for presence-detect bit-banging in tran_usb_switch.c),
+	 *     func 6 = I2C8 SDA/SCL alternate function (used once the
+	 *     adapter is confirmed present and rfc_ta.c talks to it).
+	 * VERIFIED against include/dt-bindings/pinctrl/mt6768-pinfunc.h in
+	 * THIS repo (not assumed): PINMUX_GPIO110__FUNC_SCL8 and
+	 * PINMUX_GPIO112__FUNC_SDA8 exist there and encode to exactly the
+	 * same raw values (0x6e06 / 0x7006) dtbo.img uses -- i.e. this repo
+	 * targets the same SoC pin table stock does, and these two pins'
+	 * func-6 I2C8 identity is confirmed, not inferred from the raw hex
+	 * alone. Below uses the symbolic macros instead of raw hex for
+	 * that reason.
+	 */
+	tran_usb_switch: tran_usb_switch {
+		compatible = "tran,usb_switch";
+		status = "okay"; /* pins now confirmed against real dtbo.img */
+		rfc,scl8_gpio = <&pio 110 0x0>;
+		rfc,sda8_gpio = <&pio 112 0x0>;
+		pinctrl-names = "default",
+				"dv2_usb_switch_gpio_low1",
+				"dv2_usb_switch_gpio_high1",
+				"dv2_usb_switch_gpio_low2",
+				"dv2_usb_switch_gpio_high2",
+				"dv2_rfc_sda8",
+				"dv2_rfc_scl8";
+		pinctrl-0 = <&dv2_switch_default>;
+		pinctrl-1 = <&dv2_switch_low1>;
+		pinctrl-2 = <&dv2_switch_high1>;
+		pinctrl-3 = <&dv2_switch_low2>;
+		pinctrl-4 = <&dv2_switch_high2>;
+		pinctrl-5 = <&dv2_rfc_sda8_func>;
+		pinctrl-6 = <&dv2_rfc_scl8_func>;
+	};
 };
 
-/* HVDCP2.0 + TC30, values from the stock main DTB (/charger) */
-&charger {
-	enable_hvdcp20;
-	enable_tc30;
-	max_charger_voltage = <11500000>;
-	ta_stop_battery_soc = <90>;
-	ta_ac_charger_current = <3000000>;
-};
-
-/*
- * Both protocols stay OFF until the two GPIOs below are known. They are in the
- * rt9470d node of the STOCK dtbo.img. Copy them into the rt9471 node
- * (rt9471.dtsi), do not guess the pin numbers:
- *
- *	hvdcp20_dp_gpio = <&pio PIN FLAGS>;
- *	tc30_dm_gpio = <&pio PIN FLAGS>;
+/* New pinctrl states for tran_usb_switch, values copied verbatim from
+ * dtbo_0.dts fragment@28 (fragment@28/__overlay__/{dualdefault1,
+ * dv2_high1, dv2_low1, dualdefault2, dv2_high2, dv2_low2, dv2_i2c_sda8,
+ * dv2_i2c_scl8}). Add this block to this board's pinctrl@... node (the
+ * same file rt9471's pinctrl states live in), NOT standalone here --
+ * it's placed in this .dtsi only so the mapping stays next to the
+ * consumer node above; move it before building if your tree requires
+ * all pinctrl states to live under the pio node itself.
  */
+&pio {
+	dv2_switch_default: dv2-switch-default {
+		/* stock's "dualdefault" state carries no pinmux override --
+		 * it is whatever the pin's reset/boot state already is.
+		 */
+	};
+	dv2_switch_high1: dv2-switch-high1 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+	dv2_switch_low1: dv2-switch-low1 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+	dv2_switch_high2: dv2-switch-high2 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;	/* 2nd pass, same pin */
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+	dv2_switch_low2: dv2-switch-low2 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;	/* 2nd pass, same pin */
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+	dv2_rfc_sda8_func: dv2-rfc-sda8-func {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO112__FUNC_SDA8>;
+		};
+	};
+	dv2_rfc_scl8_func: dv2-rfc-scl8-func {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO110__FUNC_SCL8>;
+		};
+	};
+};
