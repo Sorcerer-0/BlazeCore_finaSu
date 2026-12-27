@@ -46,9 +46,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-x6831-${{ github.sha }}
-          restore-keys: |
-            ccache-x6831-
+          key: ccache-x6831-nocache-${{ github.run_id }}
+          # restore-keys: |
+           #  ccache-x6831-
 
       - name: Replace KernelSU-Next with FinaSU
         run: |
@@ -131,6 +131,8 @@ jobs:
           export CCACHE_DIR="$HOME/.ccache"
           export CCACHE_COMPILERCHECK=content
           ccache -M 2G
+          rm -rf "$CCACHE_DIR"/*
+          ccache -C
           ccache -z
           set -o pipefail
           make -j$(nproc) O=out ARCH=arm64 \
