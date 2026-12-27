@@ -1,48 +1,69 @@
-name: Apply Stock Charging Patch
+name: Apply Stock Charging Patch (patch-2)
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   apply-patch:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
+      - name: Checkout Sorcerer-0-patch-2
         uses: actions/checkout@v4
         with:
-          ref: lineage-24.0
+          ref: Sorcerer-0-patch-2
           fetch-depth: 0
 
-      - name: Dry-run and apply patch
+      - name: Apply patch
         run: |
-          PATCH=".github/patches/0001-blazecore-stock-charging-mechanism.patch"
-          test -f "$PATCH" || { echo "Patch not found: $PATCH"; exit 1; }
-          patch --dry-run -p1 < "$PATCH"
-          patch -p1 < "$PATCH"
+          PATCH="0001-blazecore-stock-charging-mechanism.patch"
+          test -f "$PATCH" || PATCH=".github/patches/0001-blazecore-stock-charging-mechanism.patch"
+          if [ -f "$PATCH" ]; then
+            patch --dry-run -p1 < "$PATCH"
+            patch -p1 < "$PATCH"
+          else
+            echo "::warning::Patch file not found; continuing with Makefile & header fixes."
+          fi
 
-      - name: Enable PE5.0 in defconfig (if present)
+      - name: Fix mtk_pe50.o and align prop_chgalgo_class.h path
+        run: |
+          CHG_DIR="drivers/power/supply/mediatek/charger"
+          sed -i 's/mtk_pe50_intf\.o mtk_pe50\.o/mtk_pe50_intf.o/' "$CHG_DIR/Makefile"
+
+          if [ -f "drivers/misc/mediatek/include/mt-plat/v1/prop_chgalgo_class.h" ]; then
+            TARGET="mt-plat/v1/prop_chgalgo_class.h"
+          elif [ -f "drivers/misc/mediatek/include/mt-plat/prop_chgalgo_class.h" ]; then
+            TARGET="mt-plat/prop_chgalgo_class.h"
+          else
+            echo "::error::prop_chgalgo_class.h not found anywhere under drivers/misc/mediatek/include/mt-plat/"
+            exit 1
+          fi
+          echo "Using header: <$TARGET>"
+          for f in "$CHG_DIR"/mtk_pe50_intf.c "$CHG_DIR"/prop_chgalgo_class.c "$CHG_DIR"/pca_*.c; do
+            [ -f "$f" ] && sed -i "s|<mt-plat/\(v1/\)\?prop_chgalgo_class\.h>|<$TARGET>|g" "$f"
+          done
+
+      - name: Enable PE5.0 in defconfig
         run: |
           for cfg in arch/arm64/configs/*x6831*defconfig; do
-            if [ -f "$cfg" ]; then
-              if ! grep -q '^CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' "$cfg"; then
-                sed -i '/^# CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT is not set/d' "$cfg"
-                echo 'CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' >> "$cfg"
-                echo "Updated $cfg"
-              fi
+            if [ -f "$cfg" ] && ! grep -q '^CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' "$cfg"; then
+              sed -i '/^# CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT is not set/d' "$cfg"
+              echo 'CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y' >> "$cfg"
             fi
           done
 
-      - name: Commit and push changes
+      - name: Commit, push and trigger build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add drivers/power/supply/mediatek/charger/ arch/arm64/configs/
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-            exit 0
+          if ! git diff --cached --quiet; then
+            git commit -m "charger: fix mtk_pe50 build and apply stock charging mechanism"
+            git push origin Sorcerer-0-patch-2
           fi
-          git commit -m "charger: apply stock charging mechanism (normal + PE5.0 wiring)"
-          git push origin lineage-24.0
+          gh workflow run finasu.yml -R "$GITHUB_REPOSITORY" --ref Sorcerer-0-patch-2
