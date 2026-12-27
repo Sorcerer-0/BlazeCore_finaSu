@@ -475,6 +475,51 @@ int charger_dev_set_pe20_efficiency_table(struct charger_device *chg_dev)
 }
 EXPORT_SYMBOL(charger_dev_set_pe20_efficiency_table);
 
+int charger_dev_set_dp_0_6_v(struct charger_device *chg_dev)
+{
+	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dp_0_6_v)
+		return chg_dev->ops->hvdcp20_set_dp_0_6_v(chg_dev);
+
+	return -ENOTSUPP;
+}
+EXPORT_SYMBOL(charger_dev_set_dp_0_6_v);
+
+int charger_dev_set_dp_3_0_v(struct charger_device *chg_dev, bool en)
+{
+	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dp_3_0_v)
+		return chg_dev->ops->hvdcp20_set_dp_3_0_v(chg_dev, en);
+
+	return -ENOTSUPP;
+}
+EXPORT_SYMBOL(charger_dev_set_dp_3_0_v);
+
+int charger_dev_set_dm_0_6_v(struct charger_device *chg_dev)
+{
+	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dm_0_6_v)
+		return chg_dev->ops->hvdcp20_set_dm_0_6_v(chg_dev);
+
+	return -ENOTSUPP;
+}
+EXPORT_SYMBOL(charger_dev_set_dm_0_6_v);
+
+int charger_dev_set_dp_dm_recover(struct charger_device *chg_dev)
+{
+	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->hvdcp20_set_dp_dm_recover)
+		return chg_dev->ops->hvdcp20_set_dp_dm_recover(chg_dev);
+
+	return -ENOTSUPP;
+}
+EXPORT_SYMBOL(charger_dev_set_dp_dm_recover);
+
+int charger_dev_set_tc30_gpio_enable(struct charger_device *chg_dev, bool en)
+{
+	if (chg_dev != NULL && chg_dev->ops != NULL && chg_dev->ops->tc30_gpio_enable)
+		return chg_dev->ops->tc30_gpio_enable(chg_dev, en);
+
+	return -ENOTSUPP;
+}
+EXPORT_SYMBOL(charger_dev_set_tc30_gpio_enable);
+
 int charger_dev_enable_cable_drop_comp(struct charger_device *chg_dev, bool en)
 {
 	if (chg_dev != NULL && chg_dev->ops != NULL &&

@@ -1322,7 +1322,7 @@ int charger_enable_vbus_ovp(struct charger_manager *pinfo, bool enable)
 	if (enable)
 		sw_ovp = pinfo->data.max_charger_voltage_setting;
 	else
-		sw_ovp = 15000000;
+		sw_ovp = 10500000; /* stock value */
 
 	/* Enable/Disable SW OVP status */
 	pinfo->data.max_charger_voltage = sw_ovp;
@@ -1844,6 +1844,11 @@ static bool mtk_is_charger_on(struct charger_manager *info)
 			info->chr_type = chr_type;
 
 		if (info->cable_out_cnt > 0) {
+			if (info->enable_tc30) {
+				charger_dev_set_tc30_gpio_enable(info->chg1_dev,
+								 false);
+				msleep(100);
+			}
 			mtk_charger_plug_out(info);
 			mtk_charger_plug_in(info, chr_type);
 			mutex_lock(&info->cable_out_lock);
@@ -2458,6 +2463,17 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 	info->enable_sw_jeita = of_property_read_bool(np, "enable_sw_jeita");
 	info->enable_pe_plus = of_property_read_bool(np, "enable_pe_plus");
 	info->enable_pe_2 = of_property_read_bool(np, "enable_pe_2");
+	info->enable_hvdcp20 = IS_ENABLED(CONFIG_MTK_HVDCP20_SUPPORT) &&
+			of_property_read_bool(np, "enable_hvdcp20");
+	info->enable_tc30 = IS_ENABLED(CONFIG_MTK_TC30_SUPPORT) &&
+			of_property_read_bool(np, "enable_tc30");
+
+	info->data.hvdcp20_ichg_level_threshold = 1000000;
+	info->data.tc30_ichg_level_threshold = 1000000;
+	if (of_property_read_u32(np, "hvdcp20_ichg_level_threshold", &val) >= 0)
+		info->data.hvdcp20_ichg_level_threshold = val;
+	if (of_property_read_u32(np, "tc30_ichg_level_threshold", &val) >= 0)
+		info->data.tc30_ichg_level_threshold = val;
 	info->enable_pe_4 = of_property_read_bool(np, "enable_pe_4");
 	info->enable_pe_5 = of_property_read_bool(np, "enable_pe_5");
 	info->enable_type_c = of_property_read_bool(np, "enable_type_c");
@@ -4501,6 +4517,9 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	if (mtk_pe20_init(info) < 0)
 		info->enable_pe_2 = false;
 
+	mtk_hv_init(info, &info->hvdcp20, false);
+	mtk_hv_init(info, &info->tc30, true);
+
 	if (mtk_pe40_init(info) == false)
 		info->enable_pe_4 = false;
 
@@ -4601,6 +4620,10 @@ static void mtk_charger_shutdown(struct platform_device *dev)
 		if (ret == -ENOTSUPP)
 			mtk_pe_reset_ta_vchr(info);
 		pr_debug("%s: reset TA before shutdown\n", __func__);
+	} else if (mtk_hv_is_connect(&info->hvdcp20)) {
+		mtk_hv_reset_ta_vchr(info, &info->hvdcp20);
+	} else if (mtk_hv_is_connect(&info->tc30)) {
+		mtk_hv_reset_ta_vchr(info, &info->tc30);
 	}
 }
 

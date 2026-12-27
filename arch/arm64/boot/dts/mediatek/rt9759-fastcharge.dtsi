@@ -117,3 +117,21 @@
 		game_limit_ita = <1500>;
 	};
 };
+
+/* HVDCP2.0 + TC30, values from the stock main DTB (/charger) */
+&charger {
+	enable_hvdcp20;
+	enable_tc30;
+	max_charger_voltage = <11500000>;
+	ta_stop_battery_soc = <90>;
+	ta_ac_charger_current = <3000000>;
+};
+
+/*
+ * Both protocols stay OFF until the two GPIOs below are known. They are in the
+ * rt9470d node of the STOCK dtbo.img. Copy them into the rt9471 node
+ * (rt9471.dtsi), do not guess the pin numbers:
+ *
+ *	hvdcp20_dp_gpio = <&pio PIN FLAGS>;
+ *	tc30_dm_gpio = <&pio PIN FLAGS>;
+ */

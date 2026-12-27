@@ -94,6 +94,8 @@ static void _disable_all_charging(struct charger_manager *info)
 			mtk_pe_reset_ta_vchr(info);
 	}
 
+	mtk_hv_disable(info);
+
 	if (mtk_pe40_get_is_enable(info)) {
 		if (mtk_pe40_get_is_connect(info))
 			mtk_pe40_end(info, 3, true);
@@ -365,6 +367,18 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
 				info->data.apple_2_1a_charger_current;
 	}
 
+	/* stock: only the DCP path is overridden by HVDCP2.0 / TC30 */
+	if (info->chr_type == STANDARD_CHARGER &&
+	    !mtk_is_TA_support_pd_pps(info) && !is_typec_adapter(info) &&
+	    !mtk_pdc_check_charger(info)) {
+		mtk_hv_set_charging_current(info, &info->hvdcp20,
+			&pdata->charging_current_limit,
+			&pdata->input_current_limit);
+		mtk_hv_set_charging_current(info, &info->tc30,
+			&pdata->charging_current_limit,
+			&pdata->input_current_limit);
+	}
+
 	if (info->enable_sw_jeita) {
 		// if (pdata->input_current_limit > info->sw_jeita.cc)
 		// 	pdata->input_current_limit = info->sw_jeita.cc;
@@ -532,9 +546,16 @@ static void swchg_turn_on_charging(struct charger_manager *info)
 					info->chg1_data.input_current_limit);
 		chr_err("In meta mode, disable charging and set input current limit to 200mA\n");
 	} else {
-		mtk_pe20_start_algorithm(info);
-		if (mtk_pe20_get_is_connect(info) == false)
-			mtk_pe_start_algorithm(info);
+		mtk_hv_start_algorithm(info, &info->tc30);
+		if (!mtk_hv_is_connect(&info->tc30)) {
+			mtk_pe20_start_algorithm(info);
+			if (mtk_pe20_get_is_connect(info) == false) {
+				mtk_pe_start_algorithm(info);
+				if (!mtk_pe_get_is_connect(info))
+					mtk_hv_start_algorithm(info,
+							       &info->hvdcp20);
+			}
+		}
 
 		swchg_select_charging_current_limit(info);
 		if (info->chg1_data.input_current_limit == 0
@@ -569,6 +590,8 @@ static int mtk_switch_charging_plug_out(struct charger_manager *info)
 
 	mtk_pe20_set_is_cable_out_occur(info, true);
 	mtk_pe_set_is_cable_out_occur(info, true);
+	mtk_hv_set_cable_out(&info->hvdcp20, true);
+	mtk_hv_set_cable_out(&info->tc30, true);
 	mtk_pdc_plugout(info);
 	mtk_pe40_plugout_reset(info);
 	if (info->enable_pe_5)
@@ -701,6 +724,8 @@ static int mtk_switch_chr_cc(struct charger_manager *info)
 		mtk_pe_set_is_enable(info, true);
 		mtk_pe_set_to_check_chr_type(info, true);
 	}
+
+	mtk_hv_plug_again(info);
 	return 0;
 }
 
@@ -734,6 +759,7 @@ int mtk_switch_chr_full(struct charger_manager *info)
 	struct switch_charging_alg_data *swchgalg = info->algorithm_data;
 
 	swchgalg->total_charging_time = 0;
+	mtk_hv_leave(info, &info->tc30);
 
 	/* turn off LED */
 
@@ -749,6 +775,8 @@ int mtk_switch_chr_full(struct charger_manager *info)
 		charger_dev_do_event(info->chg1_dev, EVENT_RECHARGE, 0);
 		mtk_pe20_set_to_check_chr_type(info, true);
 		mtk_pe_set_to_check_chr_type(info, true);
+		mtk_hv_set_to_check(&info->hvdcp20, true);
+		mtk_hv_set_to_check(&info->tc30, true);
 		mtk_pe40_set_is_enable(info, true);
 		info->enable_dynamic_cv = true;
 		get_monotonic_boottime(&swchgalg->charging_begin_time);
@@ -784,9 +812,16 @@ static int mtk_switch_charging_run(struct charger_manager *info)
 
 	if (mtk_pdc_check_charger(info) == false &&
 	    mtk_is_TA_support_pd_pps(info) == false) {
-		mtk_pe20_check_charger(info);
-		if (mtk_pe20_get_is_connect(info) == false)
-			mtk_pe_check_charger(info);
+		mtk_hv_check_charger(info, &info->tc30);
+		if (!mtk_hv_is_connect(&info->tc30)) {
+			mtk_pe20_check_charger(info);
+			if (mtk_pe20_get_is_connect(info) == false) {
+				mtk_pe_check_charger(info);
+				if (!mtk_pe_get_is_connect(info))
+					mtk_hv_check_charger(info,
+							     &info->hvdcp20);
+			}
+		}
 	}
 
 	do {

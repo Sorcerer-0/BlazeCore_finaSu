@@ -130,6 +130,11 @@ enum rt9471_reg_addr {
 
 /* ========== INFO 0x0B ============ */
 #define RT9471_REGRST_MASK	BIT(7)
+
+/* used by stock for HVDCP2.0 */
+#define RT9471_REG_DM_0_6_V	0x4E
+#define RT9471_REG_DPDM_MANUAL	0x4F
+#define RT9471_DP_0_6_V_MASK	BIT(0)	/* in DPDMDET */
 #define RT9471_DEVID_SHIFT	3
 #define RT9471_DEVID_MASK	0x78
 #define RT9471_DEVREV_SHIFT	0

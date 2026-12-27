@@ -15,6 +15,9 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/of_gpio.h>
+#ifdef CONFIG_MTK_PMIC_CHIP_MT6358
+#include <mt6358/mtk_pmic_api.h>
+#endif
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/reboot.h>
@@ -132,7 +135,7 @@ static struct rt9471_desc rt9471_default_desc = {
 	.chg_name = "primary_chg",
 	.rm_name = "rt9471",
 	.rm_dev_addr = RT9471_DEVICE_ADDR,
-	.vac_ovp = 6500000,
+	.vac_ovp = 11000000, /* stock X6831 value */
 	.mivr = 4500000,
 	.aicr = 500000,
 	.cv = 4200000,
@@ -204,6 +207,9 @@ struct rt9471_chip {
 	struct rt9471_desc *desc;
 	u32 intr_gpio;
 	u32 ceb_gpio;
+	int hvdcp20_dp_gpio;
+	int tc30_dm_gpio;
+	bool dm_0_6_v_on;
 	int irq;
 	u8 irq_mask[RT9471_IRQIDX_MAX];
 #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
@@ -304,6 +310,8 @@ RT_REG_DECL(RT9471_REG_MASK0, 1, RT_VOLATILE, {});
 RT_REG_DECL(RT9471_REG_MASK1, 1, RT_VOLATILE, {});
 RT_REG_DECL(RT9471_REG_MASK2, 1, RT_VOLATILE, {});
 RT_REG_DECL(RT9471_REG_MASK3, 1, RT_VOLATILE, {});
+RT_REG_DECL(RT9471_REG_DM_0_6_V, 1, RT_VOLATILE, {});
+RT_REG_DECL(RT9471_REG_DPDM_MANUAL, 1, RT_VOLATILE, {});
 
 static const rt_register_map_t rt9471_rm_map[] = {
 	RT_REG(RT9471_REG_OTGCFG),
@@ -334,6 +342,8 @@ static const rt_register_map_t rt9471_rm_map[] = {
 	RT_REG(RT9471_REG_MASK1),
 	RT_REG(RT9471_REG_MASK2),
 	RT_REG(RT9471_REG_MASK3),
+	RT_REG(RT9471_REG_DM_0_6_V),
+	RT_REG(RT9471_REG_DPDM_MANUAL),
 };
 
 static struct rt_regmap_fops rt9471_rm_fops = {
@@ -2844,7 +2854,144 @@ static int rt9471_enable_cable_drop_comp(struct charger_device *chg_dev,
 	return rt9471_enable_pump_express(chip, true);
 }
 
+static bool rt9471_hv_gpios_ok(struct rt9471_chip *chip)
+{
+	return gpio_is_valid(chip->hvdcp20_dp_gpio) &&
+	       gpio_is_valid(chip->tc30_dm_gpio);
+}
+
+static int rt9471_hvdcp20_set_dp_0_6_v(struct charger_device *chg_dev)
+{
+	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
+	int ret;
+
+	if (!rt9471_hv_gpios_ok(chip))
+		return -ENODEV;
+
+	/* restart BC1.2, then hold D+ at 0.6 V */
+	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET, 0,
+				     RT9471_BC12_EN_MASK);
+	if (ret < 0)
+		return ret;
+	msleep(500);
+	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET,
+				     RT9471_BC12_EN_MASK, RT9471_BC12_EN_MASK);
+	if (ret < 0)
+		return ret;
+	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET,
+				     RT9471_DP_0_6_V_MASK,
+				     RT9471_DP_0_6_V_MASK);
+	if (ret < 0)
+		return ret;
+	msleep(1800);
+	return 0;
+}
+
+static int rt9471_hvdcp20_set_dp_3_0_v(struct charger_device *chg_dev, bool en)
+{
+	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
+
+	if (!rt9471_hv_gpios_ok(chip))
+		return -ENODEV;
+
+	return gpio_direction_output(chip->hvdcp20_dp_gpio, en);
+}
+
+static int rt9471_hvdcp20_set_dm_0_6_v(struct charger_device *chg_dev)
+{
+	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
+	int ret, ret2;
+
+	ret = rt9471_enable_hidden_mode(chip, true);
+	if (ret < 0)
+		return ret;
+
+	ret = rt9471_i2c_write_byte(chip, RT9471_REG_DPDM_MANUAL, 0x01);
+	if (ret >= 0)
+		ret = rt9471_i2c_write_byte(chip, RT9471_REG_DM_0_6_V, 0x60);
+	if (ret >= 0)
+		chip->dm_0_6_v_on = true;
+
+	ret2 = rt9471_enable_hidden_mode(chip, false);
+	return ret < 0 ? ret : ret2;
+}
+
+static int rt9471_hvdcp20_set_dp_dm_recover(struct charger_device *chg_dev)
+{
+	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
+	int ret, ret2;
+
+	ret = rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET, 0,
+				     RT9471_DP_0_6_V_MASK);
+	if (ret < 0 || !chip->dm_0_6_v_on)
+		return ret;
+
+	ret = rt9471_enable_hidden_mode(chip, true);
+	if (ret < 0)
+		return ret;
+	ret = rt9471_i2c_write_byte(chip, RT9471_REG_DPDM_MANUAL, 0x01);
+	if (ret >= 0)
+		ret = rt9471_i2c_write_byte(chip, RT9471_REG_DM_0_6_V, 0x00);
+	if (ret >= 0)
+		ret = rt9471_i2c_write_byte(chip, RT9471_REG_DPDM_MANUAL, 0x00);
+	ret2 = rt9471_enable_hidden_mode(chip, false);
+	if (ret < 0 || ret2 < 0)
+		return ret < 0 ? ret : ret2;
+
+	ret = rt9471_hvdcp20_set_dp_3_0_v(chg_dev, false);
+	if (ret < 0)
+		return ret;
+#ifdef CONFIG_MTK_PMIC_CHIP_MT6358
+	mt6358_upmu_set_rg_vusb_vocal(3);
+	mt6358_upmu_set_rg_vusb_vosel(7);
+#endif
+	chip->dm_0_6_v_on = false;
+	return 0;
+}
+
+static int rt9471_tc30_gpio_enable(struct charger_device *chg_dev, bool en)
+{
+	struct rt9471_chip *chip = dev_get_drvdata(&chg_dev->dev);
+	int ret;
+
+	if (!rt9471_hv_gpios_ok(chip))
+		return -ENODEV;
+
+	ret = gpio_direction_output(chip->hvdcp20_dp_gpio, en);
+	if (ret < 0)
+		return ret;
+	return gpio_direction_output(chip->tc30_dm_gpio, en);
+}
+
+/* a board without these properties simply gets no HVDCP2.0 / TC30 */
+static void rt9471_hv_gpio_init(struct rt9471_chip *chip)
+{
+	struct device_node *np = chip->dev->of_node;
+
+	chip->hvdcp20_dp_gpio = of_get_named_gpio(np, "hvdcp20_dp_gpio", 0);
+	chip->tc30_dm_gpio = of_get_named_gpio(np, "tc30_dm_gpio", 0);
+
+	if (!rt9471_hv_gpios_ok(chip) ||
+	    devm_gpio_request_one(chip->dev, chip->hvdcp20_dp_gpio,
+				  GPIOF_OUT_INIT_LOW, "hvdcp20_dp_gpio") ||
+	    devm_gpio_request_one(chip->dev, chip->tc30_dm_gpio,
+				  GPIOF_OUT_INIT_LOW, "tc30_dm_gpio")) {
+		dev_notice(chip->dev, "%s no HVDCP2.0/TC30 gpios\n", __func__);
+		chip->hvdcp20_dp_gpio = -1;
+		chip->tc30_dm_gpio = -1;
+	}
+
+	rt9471_i2c_update_bits(chip, RT9471_REG_DPDMDET, 0,
+			       RT9471_DP_0_6_V_MASK);
+}
+
 static struct charger_ops rt9471_chg_ops = {
+	.hvdcp20_set_dp_0_6_v = rt9471_hvdcp20_set_dp_0_6_v,
+	.hvdcp20_set_dp_3_0_v = rt9471_hvdcp20_set_dp_3_0_v,
+	.hvdcp20_set_dm_0_6_v = rt9471_hvdcp20_set_dm_0_6_v,
+	.hvdcp20_set_dp_dm_recover = rt9471_hvdcp20_set_dp_dm_recover,
+	.tc30_gpio_enable = rt9471_tc30_gpio_enable,
+
 	/* cable plug in/out for primary charger */
 	.plug_in = rt9471_plug_in,
 	.plug_out = rt9471_plug_out,
@@ -3004,6 +3151,8 @@ static int rt9471_probe(struct i2c_client *client,
 		dev_notice(chip->dev, "%s init fail(%d)\n", __func__, ret);
 		goto err_init;
 	}
+
+	rt9471_hv_gpio_init(chip);
 
 #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
 	if (chip->dev_id == RT9470D_DEVID || chip->dev_id == RT9471D_DEVID) {

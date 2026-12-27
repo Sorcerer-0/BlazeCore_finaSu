@@ -30,6 +30,7 @@ struct charger_data;
 #include "mtk_pe20_intf.h"
 #include "mtk_pe40_intf.h"
 #include "mtk_pe50_intf.h"
+#include "mtk_hvdcp_tc30.h"
 #include "mtk_pdc_intf.h"
 #include "adapter_class.h"
 #include "mtk_smartcharging.h"
@@ -254,6 +255,8 @@ struct charger_custom_data {
 	int pe20_ichg_level_threshold;	/* ma */
 	int ta_start_battery_soc;
 	int ta_stop_battery_soc;
+	int hvdcp20_ichg_level_threshold;
+	int tc30_ichg_level_threshold;
 
 	/* pe4.0 */
 	int pe40_single_charger_input_current;	/* ma */
@@ -404,6 +407,12 @@ struct charger_manager {
 	/* pe 2.0 */
 	bool enable_pe_2;
 	struct mtk_pe20 pe2;
+
+	/* HVDCP2.0 and TC30 */
+	bool enable_hvdcp20;
+	struct mtk_hvdcp hvdcp20;
+	bool enable_tc30;
+	struct mtk_hvdcp tc30;
 
 	/* pe 4.0 */
 	bool enable_pe_4;

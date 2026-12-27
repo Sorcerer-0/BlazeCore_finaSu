@@ -69,6 +69,18 @@ config MTK_PUMP_EXPRESS_50_SUPPORT
 	  Set Yes to enable PE5.0
 	  Set No to disable PE5.0
 
+config MTK_HVDCP20_SUPPORT
+	bool "HVDCP 2.0 fast charging (stock X6831)"
+	depends on MTK_CHARGER
+	help
+	  9 V charging from QC2.0 type adapters.
+
+config MTK_TC30_SUPPORT
+	bool "TC30 fast charging (stock X6831)"
+	depends on MTK_HVDCP20_SUPPORT
+	help
+	  7.5 V Transsion TC30 charging.
+
 config MTK_DUAL_CHARGER_SUPPORT
 	bool "MediaTek dual charger support"
 	default n

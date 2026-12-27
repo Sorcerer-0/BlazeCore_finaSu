@@ -153,6 +153,13 @@ struct charger_ops {
 
 	int (*is_charging_done)(struct charger_device *dev, bool *done);
 	int (*set_pe20_efficiency_table)(struct charger_device *dev);
+
+	/* HVDCP2.0 / TC30 D+/D- control */
+	int (*hvdcp20_set_dp_0_6_v)(struct charger_device *dev);
+	int (*hvdcp20_set_dp_3_0_v)(struct charger_device *dev, bool en);
+	int (*hvdcp20_set_dm_0_6_v)(struct charger_device *dev);
+	int (*hvdcp20_set_dp_dm_recover)(struct charger_device *dev);
+	int (*tc30_gpio_enable)(struct charger_device *dev, bool en);
 	int (*dump_registers)(struct charger_device *dev);
 
 	int (*get_adc)(struct charger_device *dev, enum adc_channel chan,
@@ -303,6 +310,12 @@ extern int charger_dev_reset_ta(
 	struct charger_device *charger_dev);
 extern int charger_dev_set_pe20_efficiency_table(
 	struct charger_device *charger_dev);
+extern int charger_dev_set_dp_0_6_v(struct charger_device *charger_dev);
+extern int charger_dev_set_dp_3_0_v(struct charger_device *charger_dev, bool en);
+extern int charger_dev_set_dm_0_6_v(struct charger_device *charger_dev);
+extern int charger_dev_set_dp_dm_recover(struct charger_device *charger_dev);
+extern int charger_dev_set_tc30_gpio_enable(struct charger_device *charger_dev,
+	bool en);
 extern int charger_dev_enable_cable_drop_comp(
 	struct charger_device *charger_dev, bool en);
 
