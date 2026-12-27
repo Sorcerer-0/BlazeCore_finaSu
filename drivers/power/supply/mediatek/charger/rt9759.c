@@ -735,7 +735,7 @@ static u8 rt9759_ibusocp_alm_toreg(u32 uA)
 }
 
 static const u32 rt9759_wdt[] = {
-	500000, 1000000, 5000000, 3000000,
+	500000, 1000000, 5000000, 30000000,
 };
 
 static u8 rt9759_wdt_toreg(u32 uS)
@@ -1764,15 +1764,25 @@ static int rt9759_check_devinfo(struct i2c_client *client, u8 *chip_rev,
 	int ret;
 
 	ret = i2c_smbus_read_byte_data(client, RT9759_REG_DEVINFO);
-	if (ret < 0)
+	if (ret < 0) {
+		dev_err(&client->dev, "%s read DEVINFO(0x%02X) fail(%d)\n",
+			__func__, RT9759_REG_DEVINFO, ret);
 		return ret;
-	if ((ret & RT9759_DEVID_MASK) != RT9759_DEVID)
+	}
+	if ((ret & RT9759_DEVID_MASK) != RT9759_DEVID) {
+		dev_err(&client->dev,
+			"%s devid mismatch: reg=0x%02X raw=0x%02X exp=0x%02X\n",
+			__func__, RT9759_REG_DEVINFO, ret, RT9759_DEVID);
 		return -ENODEV;
+	}
 	*chip_rev = (ret & RT9759_DEVREV_MASK) >> RT9759_DEVREV_SHFT;
 
 	ret = i2c_smbus_read_byte_data(client, RT9759_REG_CHGCTRL1);
-	if (ret < 0)
+	if (ret < 0) {
+		dev_err(&client->dev, "%s read CHGCTRL1(0x%02X) fail(%d)\n",
+			__func__, RT9759_REG_CHGCTRL1, ret);
 		return ret;
+	}
 	*type = (ret & RT9759_MS_MASK) >> RT9759_MS_SHFT;
 	dev_info(&client->dev, "%s rev(0x%02X), type(%s)\n", __func__,
 		 *chip_rev, rt9759_type_name[*type]);

@@ -11,7 +11,7 @@
 #include <mt-plat/charger_class.h>
 #include <mt-plat/mtk_charger.h>
 #include <mt-plat/mtk_battery.h>
-#include <mt-plat/prop_chgalgo_class.h>
+#include <mt-plat/v1/prop_chgalgo_class.h>
 
 #define PCA_MTK_CHG_VERSION	"2.0.0_MTK"
 
