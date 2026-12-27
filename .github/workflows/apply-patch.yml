@@ -17,19 +17,57 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Apply patches, commit and push
         env:
           MSG: ${{ inputs.message }}
         run: |
-          for P in *.patch; do
-            git apply --index "$P"
-            git rm -q "$P"
-          done
+          shopt -s nullglob
+          PATCHES=( *.patch )
+
+          if [ ${#PATCHES[@]} -eq 0 ]; then
+            echo "No .patch files found."
+            exit 1
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for P in "${PATCHES[@]}"; do
+            echo "==> Applying $P"
+            if git apply --index --whitespace=fix "$P"; then
+              echo "Applied cleanly: $P"
+            elif git apply --index --ignore-space-change --ignore-whitespace --whitespace=fix "$P"; then
+              echo "Applied (ignored whitespace): $P"
+            elif git apply --index --3way --whitespace=fix "$P"; then
+              echo "Applied with 3-way merge: $P"
+            else
+              echo "ERROR: Failed to apply $P"
+              git apply --stat "$P" || true
+              git apply --check --verbose "$P" || true
+              exit 1
+            fi
+
+            if git ls-files -u | grep -q .; then
+              echo "ERROR: Merge conflict while applying $P in:"
+              git diff --name-only --diff-filter=U
+              exit 1
+            fi
+
+            git rm -qf "$P"
+          done
+
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+
           git commit -m "$MSG"
           git pull --rebase
           git push
+
       - name: Start kernel build
         env:
           GH_TOKEN: ${{ github.token }}
