@@ -41,14 +41,13 @@ jobs:
           defs_to_add = []
 
           def has_non_extern_def(sym):
-              pat = re.compile(rf"(?m)^(?:unsigned\s+|signed\s+|const\s+|static\s+)?(?:int|bool|u8|u16|u32|s32|enum\s+\w+)\s+{sym}\s*(?:=[^;]*)?;")
-              for p in chg.glob("*.c"):
-                  for line in p.read_text(errors="replace").splitlines():
-                      if "extern" in line:
-                          continue
-                      if pat.match(line.strip()):
-                          print(f"Found existing def for {sym} in {p.name}: {line.strip()}")
-                          return True
+              pat = re.compile(rf"(?m)^(?:__weak\s+)?(?:unsigned\s+|signed\s+|const\s+)?(?:int|bool|u8|u16|u32|s32|enum\s+\w+)\s+{sym}\s*(?:=[^;]*)?;")
+              for line in mc_txt.splitlines():
+                  if "extern" in line or "static" in line:
+                      continue
+                  if pat.match(line.strip()):
+                      print(f"Found existing def for {sym} in mtk_charger.c: {line.strip()}")
+                      return True
               return False
 
           def detect_type(sym):
@@ -60,7 +59,7 @@ jobs:
               if not has_non_extern_def(sym):
                   typ = detect_type(sym)
                   init = "false" if typ == "bool" else "0"
-                  defs_to_add.append(f"{typ} {sym} = {init};")
+                  defs_to_add.append(f"__weak {typ} {sym} = {init};")
 
           if defs_to_add:
               block = "\n/* Fallback definitions for symbols referenced by charger drivers */\n" + "\n".join(defs_to_add) + "\n"
