@@ -1,0 +1,64 @@
+From: BlazeCore_finaSu Stock Charging Port <dev@local>
+Subject: [PATCH 2/2] configs: x6831_defconfig: align and document stock charging flags
+
+Audit of BlazeCore_finaSu arch/arm64/configs/x6831_defconfig against stock
+Infinix Hot 30 (CY-X6831-V7520) IKCONFIG and BlazeCore_finaSu's own
+drivers/power/supply/mediatek/charger/{Kconfig,Makefile}:
+
+1. Already matched (keep enabled):
+   - CONFIG_MTK_CHARGER=y
+   - CONFIG_MTK_GAUGE_VERSION=30
+   - CONFIG_MTK_ADDITIONAL_BATTERY_TABLE=y
+   - CONFIG_MTK_PUMP_EXPRESS_PLUS_SUPPORT=y
+   - CONFIG_MTK_PUMP_EXPRESS_PLUS_20_SUPPORT=y
+   - CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y
+   - CONFIG_RT_PROP_CHGALGO=y
+   - CONFIG_CHARGER_RT9471=y
+   - CONFIG_CHARGER_RT9759=y
+   - CONFIG_TCPC_CLASS=y / CONFIG_TCPC_RT1711H=y
+   - CONFIG_EXTCON=y / CONFIG_EXTCON_MTK_USB=y
+   - CONFIG_TYPEC=y / CONFIG_MTK_USB_TYPEC=y / CONFIG_MTK_USB_TYPEC_U3_MUX=y
+   - CONFIG_USB_PD_VBUS_STABLE_TOUT=125
+
+2. Already matched (keep disabled):
+   - CONFIG_MTK_PUMP_EXPRESS_40_SUPPORT is not set
+   - CONFIG_MTK_DUAL_CHARGER_SUPPORT is not set
+   - CONFIG_MTK_BATTERY_OC_POWER_THROTTLING is not set
+   - CONFIG_MTK_BATTERY_PERCENTAGE_POWER_THROTTLING is not set
+   - CONFIG_MTK_LOW_BATTERY_POWER_THROTTLING is not set
+   - CONFIG_MTK_TYPEC_WATER_DETECT is not set
+
+3. Actionable cleanup / dead symbols in BlazeCore_finaSu:
+   - CONFIG_CHARGER_RT9470D=y is NOT defined in charger/Kconfig or Makefile;
+     BlazeCore builds rt9471.o via CONFIG_CHARGER_RT9471=y (which supports
+     RT9470/RT9470D/RT9471/RT9471D/RT9472/RT9472D).
+   - CONFIG_MTK_HVDCP20_SUPPORT=y and CONFIG_MTK_TC30_SUPPORT=y are NOT
+     defined in BlazeCore's charger/Kconfig or Makefile. They are silently
+     dropped by olddefconfig until those drivers are ported.
+   - Ensure drivers/power/supply/mediatek/charger/Makefile does NOT compile
+     v2 mtk_pe50.o alongside v1 mtk_pe50_intf.o (verified clean in current
+     lineage-24.0; only mtk_pe40_intf.o is unconditional in obj-y).
+
+NOTE: Because GitHub returned PERMISSION_DENIED during the second read,
+verify exact surrounding context lines before running `git am`.
+---
+ arch/arm64/configs/x6831_defconfig | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/configs/x6831_defconfig b/arch/arm64/configs/x6831_defconfig
+index 000000000000..222222222222 100644
+--- a/arch/arm64/configs/x6831_defconfig
++++ b/arch/arm64/configs/x6831_defconfig
+@@ -2777,7 +2777,7 @@ CONFIG_MTK_ADDITIONAL_BATTERY_TABLE=y
+ # CONFIG_MTK_DUAL_CHARGER_SUPPORT is not set
+-CONFIG_CHARGER_RT9470D=y
++# CONFIG_CHARGER_RT9470D is not set  # Mapped to CONFIG_CHARGER_RT9471=y in BlazeCore
+ CONFIG_CHARGER_RT9759=y
+ CONFIG_RT_PROP_CHGALGO=y
+@@ -5552,4 +5552,4 @@ CONFIG_EXTCON=y
+ CONFIG_CHARGER_RT9471=y
++# Verify after `make x6831_defconfig`:
++#   CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT=y
++#   CONFIG_RT_PROP_CHGALGO=y
+-- 
+2.43.0
