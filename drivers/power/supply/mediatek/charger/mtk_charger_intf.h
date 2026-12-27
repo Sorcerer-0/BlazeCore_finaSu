@@ -29,6 +29,7 @@ struct charger_data;
 #include "mtk_pe_intf.h"
 #include "mtk_pe20_intf.h"
 #include "mtk_pe40_intf.h"
+#include "mtk_pe50_intf.h"
 #include "mtk_pdc_intf.h"
 #include "adapter_class.h"
 #include "mtk_smartcharging.h"
@@ -406,6 +407,10 @@ struct charger_manager {
 	/* pe 4.0 */
 	bool enable_pe_4;
 	struct mtk_pe40 pe4;
+
+	/* pe 5.0 */
+	bool enable_pe_5;
+	struct mtk_pe50 pe5;
 
 	/* type-C*/
 	bool enable_type_c;

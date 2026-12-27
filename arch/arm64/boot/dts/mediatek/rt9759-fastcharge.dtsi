@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * x6831 fast-charge additions: rt9759 charge pump + PE 5.0 (dv2) + rfc_ta.
+ *
+ * Values below are copied from the STOCK dtbo.img of this exact phone
+ * (fragment@31 "rt9759_master@66" and fragment@32 "mtk_pe50"), converted
+ * from stock's hex to decimal. They are the manufacturer's own safety
+ * limits for this battery/board, not guessed numbers.
+ *
+ * Bus placement:
+ *  - rt9759 is put on &i2c7, the SAME bus as rt9471 in THIS repo's
+ *    rt9471.dtsi (stock calls that bus "i2c5", but stock's alias names
+ *    don't carry over 1:1 to this tree's aliases -- what matters is that
+ *    rt9471 on &i2c7 is confirmed working on the real device, and stock
+ *    always wires rt9471 + rt9759 on the same physical bus).
+ *  - rfc_ta is placed on &i2c8 (this repo DOES have a separate i2c8
+ *    controller, matching stock's label). This one is NOT yet confirmed
+ *    against this repo's actual wiring -- see the TODO below.
+ *
+ * IMPORTANT correction from reading rt9759.c directly: rt9759,intr-gpios
+ * is NOT optional. rt9759_parse_dt() calls devm_gpiod_get(..., "rt9759,intr",
+ * GPIOD_IN) for the master charger and returns -EPROBE_DEFER/-ENOENT if it's
+ * missing -- the whole driver will fail to probe without it. So gpio 4 is
+ * kept below (the stock value). Unlike the i2c bus numbers, raw MTK GPIO
+ * numbers are tied to physical SoC pads, so they're much more likely (not
+ * guaranteed) to carry over correctly between stock and this tree than the
+ * i2c logical aliases are.
+ */
+
+&i2c7 {
+	rt9759_master@66 {
+		compatible = "richtek,rt9759";
+		status = "okay";
+		reg = <0x66>;
+		rm_name = "rt9759";
+		rm_slave_addr = /bits/ 8 <0x65>;
+		rt9759,intr-gpios = <&pio 4 0x0>; /* stock value; mandatory for probe, see note above */
+
+		standalone {
+			chg_name = "primary_divider_chg";
+			vbatovp = <4550000>;		/* uV */
+			vbatovp_alm = <4450000>;	/* uV */
+			ibatocp = <6700000>;		/* uA */
+			ibatocp_alm = <6650000>;	/* uA */
+			ibatucp_alm = <1000000>;	/* uA */
+			vbusovp = <11500000>;		/* uV */
+			vbusovp_alm = <10500000>;	/* uV */
+			ibusocp = <3550000>;		/* uA */
+			ibusocp_alm = <3500000>;	/* uA */
+			vacovp = <12000000>;		/* uV */
+			wdt = <30000000>;		/* uS (confirmed from rt9759_wdt_toreg(u32 uS) in rt9759.c) */
+			ibat_rsense = <1>;
+			ibusucpf_deglitch = <1>;
+			ibatocp_alm_dis;
+			ibatucp_alm_dis;
+			vbusovp_alm_dis;
+			wdt_dis;
+			tsbusadc_dis;
+		};
+	};
+};
+
+/* TODO: confirm this is really the rfc_ta chip's bus before relying on it.
+ * Read-only test first (CRC/identity read), do NOT enable fast-charge
+ * output until this is confirmed on-device.
+ */
+&i2c8 {
+	rfc_ta@1b {
+		compatible = "richtek,rfc_ta";
+		reg = <0x1b>;
+		status = "okay";
+	};
+};
+
+&odm {
+	pca_rfc_ta {
+		compatible = "richtek,pca_rfc_ta";
+		status = "okay";
+		vta_step = <20>;
+		ita_step = <30>;
+		ita_gap_per_vstep = <20>;
+		pwr_lmt;
+		support_meas_cap;
+		support_status;
+	};
+
+	mtk_pe50 {
+		polling_interval = <10000>;
+		ta_cv_ss_repeat_tmin = <25>;
+		vbat_cv = <4470>;
+		start_soc_min = <1>;
+		start_soc_max = <90>;
+		start_vbat_max = <4420>;
+		idvchg_term = <500>;
+		idvchg_step = <50>;
+		ita_level = <3250 2250 2000 1500>;
+		rcable_level = <300 400 500 650>;
+		ita_level_dual = <4000 3700 3400 3000>;
+		rcable_level_dual = <188 203 221 250>;
+		idvchg_ss_init = <1200>;
+		idvchg_ss_step = <250>;
+		idvchg_ss_step1 = <100>;
+		idvchg_ss_step2 = <50>;
+		idvchg_ss_step1_vbat = <4000>;
+		idvchg_ss_step2_vbat = <4200>;
+		ta_blanking = <400>;
+		swchg_aicr = <0>;
+		swchg_ichg = <1200>;
+		swchg_aicr_ss_init = <400>;
+		swchg_aicr_ss_step = <200>;
+		swchg_off_vbat = <4250>;
+		force_ta_cv_vbat = <4400>;
+		chg_time_max = <5400>;
+		support_ta = "pca_ta_pps", "pca_ta_rfc";
+		allow_not_check_ta_status;
+		idvchg_pps_term = <1200>;
+		game_limit_ita = <1500>;
+	};
+};
