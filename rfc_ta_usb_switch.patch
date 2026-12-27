@@ -1,0 +1,1653 @@
+diff --git a/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi b/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
+index 11a93d659..862a96c92 100644
+--- a/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
++++ b/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
++#include <dt-bindings/pinctrl/mt6768-pinfunc.h>
+ /*
+  * x6831 fast-charge additions: rt9759 charge pump + PE 5.0 (dv2) + rfc_ta.
+  *
+@@ -7,24 +8,34 @@
+  * from stock's hex to decimal. They are the manufacturer's own safety
+  * limits for this battery/board, not guessed numbers.
+  *
+- * Bus placement:
+- *  - rt9759 is put on &i2c7, the SAME bus as rt9471 in THIS repo's
+- *    rt9471.dtsi (stock calls that bus "i2c5", but stock's alias names
+- *    don't carry over 1:1 to this tree's aliases -- what matters is that
+- *    rt9471 on &i2c7 is confirmed working on the real device, and stock
+- *    always wires rt9471 + rt9759 on the same physical bus).
++ * UPDATE: real dtbo.img for this phone was now decompiled
++ * (dtbo_0.dts, fragments 27-31). This confirmed/replaced every GPIO and
++ * I2C placeholder below. Stock's own DT fixups (__fixups__ node) give
++ * the ground truth bus placement directly:
++ *   i2c5  -> fragment@30 (rt-swchg@53, i.e. rt9471) AND fragment@31
++ *            (rt9759_master@66)  => stock puts rt9471 + rt9759 on the
++ *            SAME physical bus, as expected.
++ *   i2c8  -> fragment@29 (rfc_ta@1b)  => confirms the i2c8 guess below.
++ *   odm   -> fragment@27 (usb_switch) and fragment@32 (pca_rfc_ta/mtk_pe50)
++ *
++ * Bus placement in THIS repo:
++ *  - rt9759 stays on &i2c7, the SAME bus as rt9471 in THIS repo's
++ *    rt9471.dtsi. Stock's logical alias is "i2c5", but stock's alias
++ *    *numbers* don't carry over 1:1 to this tree's aliases -- what
++ *    matters, and what both stock and this repo agree on, is that
++ *    rt9471 + rt9759 share one physical bus. Since rt9471 on &i2c7 is
++ *    already confirmed working on the real device in this repo, rt9759
++ *    goes on &i2c7 too. (No change from before; dtbo.img just confirmed
++ *    the same-bus relationship stock uses.)
+  *  - rfc_ta is placed on &i2c8 (this repo DOES have a separate i2c8
+- *    controller, matching stock's label). This one is NOT yet confirmed
+- *    against this repo's actual wiring -- see the TODO below.
++ *    controller, matching stock's label) -- CONFIRMED by dtbo.img.
+  *
+  * IMPORTANT correction from reading rt9759.c directly: rt9759,intr-gpios
+  * is NOT optional. rt9759_parse_dt() calls devm_gpiod_get(..., "rt9759,intr",
+  * GPIOD_IN) for the master charger and returns -EPROBE_DEFER/-ENOENT if it's
+- * missing -- the whole driver will fail to probe without it. So gpio 4 is
+- * kept below (the stock value). Unlike the i2c bus numbers, raw MTK GPIO
+- * numbers are tied to physical SoC pads, so they're much more likely (not
+- * guaranteed) to carry over correctly between stock and this tree than the
+- * i2c logical aliases are.
++ * missing -- the whole driver will fail to probe without it. gpio 4 below
++ * is CONFIRMED against dtbo.img (fragment@31: rt9759,intr-gpios = <&pio 4 0>),
++ * matching the value already used here.
+  */
+ 
+ &i2c7 {
+@@ -60,9 +71,11 @@
+ 	};
+ };
+ 
+-/* TODO: confirm this is really the rfc_ta chip's bus before relying on it.
+- * Read-only test first (CRC/identity read), do NOT enable fast-charge
+- * output until this is confirmed on-device.
++/* Bus CONFIRMED by dtbo.img fixups (i2c8 -> fragment@29 -> rfc_ta@1b).
++ * Still do a read-only test first (CRC/identity read over the transport
++ * in rfc_ta.c) before trusting telemetry from it on hardware you haven't
++ * tested -- confirmed bus placement is not the same as confirmed silicon
++ * behavior.
+  */
+ &i2c8 {
+ 	rfc_ta@1b {
+@@ -111,27 +124,121 @@
+ 		swchg_off_vbat = <4250>;
+ 		force_ta_cv_vbat = <4400>;
+ 		chg_time_max = <5400>;
+-		support_ta = "pca_ta_pps", "pca_ta_rfc";
++		/* Stock lists "pca_ta_rfc" here too. Leave it OUT unless you
++		 * have implemented your own rfc_ta authenticate_ta() (see
++		 * drivers/power/supply/mediatek/charger/rfc_ta.c): without
++		 * real authentication the TA is never actually selected
++		 * anyway (pca_rfc_ta.c returns -ENODEV from
++		 * authenticate_ta() by design), so pca_ta_pps alone already
++		 * gives the same fast-charge power via standard USB-PD PPS.
++		 */
++		support_ta = "pca_ta_pps";
+ 		allow_not_check_ta_status;
+ 		idvchg_pps_term = <1200>;
+ 		game_limit_ita = <1500>;
+ 	};
+-};
+ 
+-/* HVDCP2.0 + TC30, values from the stock main DTB (/charger) */
+-&charger {
+-	enable_hvdcp20;
+-	enable_tc30;
+-	max_charger_voltage = <11500000>;
+-	ta_stop_battery_soc = <90>;
+-	ta_ac_charger_current = <3000000>;
++	/* tran_usb_switch: optional. Only needed if you want the rfc_ta
++	 * I2C bus to be probed/telemetry-read at all (e.g. for debugging
++	 * or a future real authenticate_ta()). It is NOT required for
++	 * fast charging to work, since support_ta above omits pca_ta_rfc --
++	 * that line does not change just because this node is now enabled.
++	 *
++	 * GPIO numbers and pinmux encodings below are now REAL, taken
++	 * directly from this phone's dtbo.img (fragment@27 "usb_switch",
++	 * fragment@28 pinctrl states), not guessed:
++	 *   rfc,sda8_gpio = GPIO112 (0x70)   rfc,scl8_gpio = GPIO110 (0x6e)
++	 *   mux control pin = GPIO151 (0x97), toggled low/high in two
++	 *     back-to-back pinctrl passes (stock's own "1"/"2" suffixed
++	 *     states use the identical pinmux value for both passes --
++	 *     this is stock's actual DT, not a copy/paste shortcut taken
++	 *     here).
++	 *   GPIO110/112 are dual-function: pinmux func 0 = plain GPIO
++	 *     (used for presence-detect bit-banging in tran_usb_switch.c),
++	 *     func 6 = I2C8 SDA/SCL alternate function (used once the
++	 *     adapter is confirmed present and rfc_ta.c talks to it).
++	 * VERIFIED against include/dt-bindings/pinctrl/mt6768-pinfunc.h in
++	 * THIS repo (not assumed): PINMUX_GPIO110__FUNC_SCL8 and
++	 * PINMUX_GPIO112__FUNC_SDA8 exist there and encode to exactly the
++	 * same raw values (0x6e06 / 0x7006) dtbo.img uses -- i.e. this repo
++	 * targets the same SoC pin table stock does, and these two pins'
++	 * func-6 I2C8 identity is confirmed, not inferred from the raw hex
++	 * alone. Below uses the symbolic macros instead of raw hex for
++	 * that reason.
++	 */
++	tran_usb_switch: tran_usb_switch {
++		compatible = "tran,usb_switch";
++		status = "okay"; /* pins now confirmed against real dtbo.img */
++		rfc,scl8_gpio = <&pio 110 0x0>;
++		rfc,sda8_gpio = <&pio 112 0x0>;
++		pinctrl-names = "default",
++				"dv2_usb_switch_gpio_low1",
++				"dv2_usb_switch_gpio_high1",
++				"dv2_usb_switch_gpio_low2",
++				"dv2_usb_switch_gpio_high2",
++				"dv2_rfc_sda8",
++				"dv2_rfc_scl8";
++		pinctrl-0 = <&dv2_switch_default>;
++		pinctrl-1 = <&dv2_switch_low1>;
++		pinctrl-2 = <&dv2_switch_high1>;
++		pinctrl-3 = <&dv2_switch_low2>;
++		pinctrl-4 = <&dv2_switch_high2>;
++		pinctrl-5 = <&dv2_rfc_sda8_func>;
++		pinctrl-6 = <&dv2_rfc_scl8_func>;
++	};
+ };
+ 
+-/*
+- * Both protocols stay OFF until the two GPIOs below are known. They are in the
+- * rt9470d node of the STOCK dtbo.img. Copy them into the rt9471 node
+- * (rt9471.dtsi), do not guess the pin numbers:
+- *
+- *	hvdcp20_dp_gpio = <&pio PIN FLAGS>;
+- *	tc30_dm_gpio = <&pio PIN FLAGS>;
++/* New pinctrl states for tran_usb_switch, values copied verbatim from
++ * dtbo_0.dts fragment@28 (fragment@28/__overlay__/{dualdefault1,
++ * dv2_high1, dv2_low1, dualdefault2, dv2_high2, dv2_low2, dv2_i2c_sda8,
++ * dv2_i2c_scl8}). Add this block to this board's pinctrl@... node (the
++ * same file rt9471's pinctrl states live in), NOT standalone here --
++ * it's placed in this .dtsi only so the mapping stays next to the
++ * consumer node above; move it before building if your tree requires
++ * all pinctrl states to live under the pio node itself.
+  */
++&pio {
++	dv2_switch_default: dv2-switch-default {
++		/* stock's "dualdefault" state carries no pinmux override --
++		 * it is whatever the pin's reset/boot state already is.
++		 */
++	};
++	dv2_switch_high1: dv2-switch-high1 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;
++			slew-rate = <1>;
++			output-high;
++		};
++	};
++	dv2_switch_low1: dv2-switch-low1 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;
++			slew-rate = <1>;
++			output-low;
++		};
++	};
++	dv2_switch_high2: dv2-switch-high2 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;	/* 2nd pass, same pin */
++			slew-rate = <1>;
++			output-high;
++		};
++	};
++	dv2_switch_low2: dv2-switch-low2 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO151__FUNC_GPIO151>;	/* 2nd pass, same pin */
++			slew-rate = <1>;
++			output-low;
++		};
++	};
++	dv2_rfc_sda8_func: dv2-rfc-sda8-func {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO112__FUNC_SDA8>;
++		};
++	};
++	dv2_rfc_scl8_func: dv2-rfc-scl8-func {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO110__FUNC_SCL8>;
++		};
++	};
++};
+diff --git a/arch/arm64/configs/x6831_defconfig b/arch/arm64/configs/x6831_defconfig
+index dbffb2eae..af4297a27 100755
+--- a/arch/arm64/configs/x6831_defconfig
++++ b/arch/arm64/configs/x6831_defconfig
+@@ -2780,6 +2780,8 @@ CONFIG_RFC_TA=y
+ CONFIG_CHARGER_RT9470D=y
+ CONFIG_CHARGER_RT9759=y
+ CONFIG_RT_PROP_CHGALGO=y
++CONFIG_CHARGER_RFC_TA=y
++# CONFIG_RT_PROP_CHGALGO_RFC_TA is not set
+ # CONFIG_MTK_CHARGER_UNLIMITED is not set
+ # CONFIG_CHARGER_ETA6937 is not set
+ # CONFIG_CHARGER_SGM41516D is not set
+diff --git a/drivers/misc/mediatek/include/mt-plat/v1/rfc_ta.h b/drivers/misc/mediatek/include/mt-plat/v1/rfc_ta.h
+new file mode 100644
+index 000000000..a2eb6f448
+--- /dev/null
++++ b/drivers/misc/mediatek/include/mt-plat/v1/rfc_ta.h
+@@ -0,0 +1,97 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * rfc_ta.h -- Richtek "RFC TA" proprietary fast-charge adapter
++ *
++ * Reconstructed from the stock X6831 (CY-X6831-V7520) boot.img kernel
++ * Image via Capstone ARM64 disassembly of rfc_ta_i2c_probe / rfc_ta_*
++ * symbols (see reference/kallsyms_charging.txt). This header defines the
++ * low-level I2C register transport used by both the rfc_ta.c chip driver
++ * and the pca_rfc_ta.c prop_chgalgo glue layer.
++ *
++ * NOTE ON AUTHENTICATION: stock firmware runs a SHA-256 challenge/response
++ * between the phone and the TA chip (symbol rfc_ta_sha256_verification /
++ * rfc_prop_ta_authentication) using a Transsion/Richtek-provisioned secret
++ * that is NOT reproduced here -- see rfc_ta.c authenticate_ta() for why,
++ * and arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi for the
++ * recommended "pca_ta_pps"-only support_ta list for OSS builds.
++ */
++#ifndef __RFC_TA_H
++#define __RFC_TA_H
++
++#include <linux/types.h>
++
++/* Register map, as read back from rfc_ta_i2c_probe()/rfc_ta_read_device()
++ * call sites in the stock Image. Values confirmed from stock:
++ *   - 0xB4, len 0x10 (16B)  : challenge/fixed pattern (write) -- auth only
++ *   - 0xAA, len 0x20 (32B)  : response hash readback        -- auth only
++ */
++#define RFC_TA_REG_VERINFO		0x00
++#define RFC_TA_REG_FWCODE		0x01
++#define RFC_TA_REG_MFINFO		0x02
++#define RFC_TA_REG_DATECODE		0x03
++#define RFC_TA_REG_STATUS		0x10
++#define RFC_TA_REG_VOUT_L		0x20
++#define RFC_TA_REG_VOUT_H		0x21
++#define RFC_TA_REG_IOUT_L		0x22
++#define RFC_TA_REG_IOUT_H		0x23
++#define RFC_TA_REG_TEMP1		0x24
++#define RFC_TA_REG_TEMP2		0x25
++#define RFC_TA_REG_SET_VOLTAGE_L	0x30
++#define RFC_TA_REG_SET_VOLTAGE_H	0x31
++#define RFC_TA_REG_SET_CURRENT_L	0x32
++#define RFC_TA_REG_SET_CURRENT_H	0x33
++#define RFC_TA_REG_OUTPUT_CTRL		0x34
++#define RFC_TA_REG_MODE			0x35
++#define RFC_TA_REG_WDT			0x40
++#define RFC_TA_REG_WDT_EN		0x41
++#define RFC_TA_REG_PWR_LIMIT		0x42
++#define RFC_TA_REG_AUTH_CHALLENGE	0xB4
++#define RFC_TA_REG_AUTH_RESPONSE	0xAA
++
++/* register-map offsets above are placeholders inferred from access width
++ * and call order only (the disassembly gives widths/strides, not symbolic
++ * register names, because the stock Image has no .rodata register-name
++ * table for this chip). Verify each one against an i2c bus trace
++ * (`i2cdump`/`i2c-tools`) on real hardware before relying on exact values;
++ * get/set_output_voltage_current and enable_wdt/set_wdt are the ones most
++ * worth tracing first since they gate whether fast charge negotiates at
++ * all.
++ */
++
++struct rfc_ta_dev;
++
++struct rfc_ta_dev_ops {
++	int (*get_verinfo)(struct rfc_ta_dev *rd, u32 *ver);
++	int (*get_fwcode)(struct rfc_ta_dev *rd, u32 *code);
++	int (*get_mfinfo)(struct rfc_ta_dev *rd, u32 *mf);
++	int (*get_datecode)(struct rfc_ta_dev *rd, u32 *date);
++	int (*get_min_voltage)(struct rfc_ta_dev *rd, u32 *mV);
++	int (*get_max_voltage)(struct rfc_ta_dev *rd, u32 *mV);
++	int (*get_min_current)(struct rfc_ta_dev *rd, u32 *mA);
++	int (*get_max_current)(struct rfc_ta_dev *rd, u32 *mA);
++	int (*get_output_voltage)(struct rfc_ta_dev *rd, u32 *mV);
++	int (*get_output_current)(struct rfc_ta_dev *rd, u32 *mA);
++	int (*get_output_voltage_current)(struct rfc_ta_dev *rd, u32 *mV,
++					   u32 *mA);
++	int (*get_status)(struct rfc_ta_dev *rd, u8 *status);
++	int (*get_temp1)(struct rfc_ta_dev *rd, int *temp);
++	int (*get_temp2)(struct rfc_ta_dev *rd, int *temp);
++	int (*set_output_control)(struct rfc_ta_dev *rd, bool en);
++	int (*set_mode)(struct rfc_ta_dev *rd, u8 mode);
++	int (*set_voltage)(struct rfc_ta_dev *rd, u32 mV);
++	int (*set_current)(struct rfc_ta_dev *rd, u32 mA);
++	int (*set_voltage_current)(struct rfc_ta_dev *rd, u32 mV, u32 mA);
++	int (*is_plugged_in)(struct rfc_ta_dev *rd, bool *plugged);
++	int (*enable_wdt)(struct rfc_ta_dev *rd, bool en);
++	int (*set_wdt)(struct rfc_ta_dev *rd, u32 ms);
++	int (*get_power_limit)(struct rfc_ta_dev *rd, u32 *mw);
++	int (*authenticate)(struct rfc_ta_dev *rd, bool *pass);
++	int (*suspend)(struct rfc_ta_dev *rd);
++	int (*resume)(struct rfc_ta_dev *rd);
++};
++
++struct rfc_ta_dev *rfc_ta_dev_get_by_name(const char *name);
++void *rfc_ta_get_drvdata(struct rfc_ta_dev *rd);
++const struct rfc_ta_dev_ops *rfc_ta_get_ops(struct rfc_ta_dev *rd);
++
++#endif /* __RFC_TA_H */
+diff --git a/drivers/power/supply/mediatek/charger/Kconfig b/drivers/power/supply/mediatek/charger/Kconfig
+index a5d77eaf5..005d9f15f 100644
+--- a/drivers/power/supply/mediatek/charger/Kconfig
++++ b/drivers/power/supply/mediatek/charger/Kconfig
+@@ -205,6 +205,36 @@ config RT_PROP_CHGALGO
+ 	  Say N to disable
+ 	  Richtek Proprietary charging algorithm
+ 
++config CHARGER_RFC_TA
++	bool "Richtek RFC TA I2C transport driver"
++	depends on I2C
++	help
++	  Low-level I2C transport driver for the Richtek "RFC TA"
++	  proprietary fast-charge adapter chip used on some Transsion
++	  devices. Does NOT implement the stock SHA-256 adapter
++	  authentication secret -- see rfc_ta.c for why. Only useful
++	  together with RT_PROP_CHGALGO_RFC_TA and TRAN_CHARGER_USB_SWITCH.
++
++config RT_PROP_CHGALGO_RFC_TA
++	bool "Richtek RFC TA prop_chgalgo glue"
++	depends on RT_PROP_CHGALGO && CHARGER_RFC_TA
++	help
++	  Registers the rfc_ta device as a prop_chgalgo TA named
++	  "pca_ta_rfc" so mtk_pe50/pca_dv2_algo can select it via the
++	  support_ta devicetree property. Since authentication is not
++	  implemented, this TA will never actually be selected unless you
++	  supply your own authenticate_ta() -- leave "pca_ta_rfc" out of
++	  support_ta and rely on pca_ta_pps instead unless you have done so.
++
++config TRAN_CHARGER_USB_SWITCH
++	bool "Transsion USB/I2C bus switch for RFC adapter detection"
++	depends on PINCTRL
++	help
++	  GPIO/pinctrl based bus-mux and BC1.2 presence-detect driver
++	  ("tran,usb_switch") that decides whether the shared D+/D- or
++	  I2C8 lines should route to the normal charger IC or to an
++	  attached rfc_ta chip.
++
+ config MTK_CHARGER_UNLIMITED
+ 	bool "MediaTek Charger Unlimited"
+ 	default n
+diff --git a/drivers/power/supply/mediatek/charger/Makefile b/drivers/power/supply/mediatek/charger/Makefile
+index 2fd04d6fe..03ff89dbb 100644
+--- a/drivers/power/supply/mediatek/charger/Makefile
++++ b/drivers/power/supply/mediatek/charger/Makefile
+@@ -35,6 +35,9 @@ obj-$(CONFIG_MTK_HVDCP20_SUPPORT) += mtk_hvdcp_tc30.o
+ obj-$(CONFIG_MTK_PUMP_EXPRESS_50_SUPPORT)	+= mtk_pe50_intf.o
+ obj-$(CONFIG_RT_PROP_CHGALGO) += prop_chgalgo_class.o pca_pps_ta.o \
+ 				 pca_mtk_chg.o pca_dv2_algo.o
++obj-$(CONFIG_CHARGER_RFC_TA) += rfc_ta.o
++obj-$(CONFIG_RT_PROP_CHGALGO_RFC_TA) += pca_rfc_ta.o
++obj-$(CONFIG_TRAN_CHARGER_USB_SWITCH) += tran_usb_switch.o
+ obj-$(CONFIG_CHARGER_RT9465) += rt9465.o
+ obj-$(CONFIG_CHARGER_RT9466) += rt9466.o
+ obj-$(CONFIG_CHARGER_RT9458) += rt9458.o
+diff --git a/drivers/power/supply/mediatek/charger/pca_rfc_ta.c b/drivers/power/supply/mediatek/charger/pca_rfc_ta.c
+new file mode 100644
+index 000000000..af8804e19
+--- /dev/null
++++ b/drivers/power/supply/mediatek/charger/pca_rfc_ta.c
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * pca_rfc_ta.c -- prop_chgalgo glue for the Richtek RFC TA adapter.
++ *
++ * Structured identically to pca_pps_ta.c in this tree (same
++ * prop_chgalgo_ta_ops contract, same SIMPLE_PCA_TA_DESC registration
++ * pattern), but backed by the I2C rfc_ta device (rfc_ta.c) instead of
++ * TCPM/PD. This is what lets pca_dv2_algo.c's support_ta lookup
++ * (prop_chgalgo_dev_get_by_name("pca_ta_rfc")) find this TA, matching
++ * stock's /odm/mtk_pe50 { support_ta = "pca_ta_pps", "pca_ta_rfc"; }.
++ *
++ * Ported from Capstone disassembly of stock's pca_rfc_probe/remove/
++ * enable_charging/set_cap/get_measure_cap/get_temperature/get_status/
++ * is_cc/send_hardreset/authenticate_ta/enable_wdt/set_wdt/get_ta_fw/
++ * get_ta_mfinfo symbols.
++ */
++
++#include <linux/device.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++#include <mt-plat/v1/prop_chgalgo_class.h>
++#include <mt-plat/v1/rfc_ta.h>
++
++#define PCA_RFC_TA_VERSION	"1.0.0_blazecore"
++
++struct pca_rfc_info {
++	struct device *dev;
++	struct prop_chgalgo_device *pca;
++	struct rfc_ta_dev *rd;
++	const struct rfc_ta_dev_ops *rops;
++};
++
++static int pca_rfc_enable_charging(struct prop_chgalgo_device *pca, bool en,
++				    u32 mV, u32 mA)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++	int ret;
++
++	PCA_DBG("en = %d, %dmV, %dmA\n", en, mV, mA);
++
++	if (en) {
++		ret = info->rops->set_voltage_current(info->rd, mV, mA);
++		if (ret < 0) {
++			PCA_ERR("set cap fail(%d)\n", ret);
++			return ret;
++		}
++	}
++	ret = info->rops->set_output_control(info->rd, en);
++	if (ret < 0)
++		PCA_ERR("fail(%d)\n", ret);
++	return ret;
++}
++
++static int pca_rfc_set_cap(struct prop_chgalgo_device *pca, u32 mV, u32 mA)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++	int ret = info->rops->set_voltage_current(info->rd, mV, mA);
++
++	if (ret < 0)
++		PCA_ERR("fail(%d)\n", ret);
++	else
++		PCA_DBG("%dmV, %dmA\n", mV, mA);
++	return ret;
++}
++
++static int pca_rfc_get_measure_cap(struct prop_chgalgo_device *pca, u32 *mV,
++				    u32 *mA)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++	int ret = info->rops->get_output_voltage_current(info->rd, mV, mA);
++
++	if (ret < 0)
++		PCA_ERR("fail(%d)\n", ret);
++	return ret;
++}
++
++static int pca_rfc_get_temperature(struct prop_chgalgo_device *pca,
++				    int *temp)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++	int ret = info->rops->get_temp1(info->rd, temp);
++
++	if (ret < 0)
++		PCA_ERR("fail(%d)\n", ret);
++	return ret;
++}
++
++static int pca_rfc_get_status(struct prop_chgalgo_device *pca,
++			       struct prop_chgalgo_ta_status *ta_status)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++	u8 status;
++	int ret, t1 = 0, t2 = 0;
++
++	ret = info->rops->get_status(info->rd, &status);
++	if (ret < 0) {
++		PCA_ERR("fail(%d)\n", ret);
++		return ret;
++	}
++	info->rops->get_temp1(info->rd, &t1);
++	info->rops->get_temp2(info->rd, &t2);
++
++	memset(ta_status, 0, sizeof(*ta_status));
++	ta_status->temp1 = t1;
++	ta_status->temp2 = t2;
++	ta_status->present_input = !!(status & BIT(0));
++	ta_status->present_battery_input = !!(status & BIT(1));
++	ta_status->ovp = !!(status & BIT(2));
++	ta_status->ocp = !!(status & BIT(3));
++	ta_status->otp = !!(status & BIT(4));
++	return 0;
++}
++
++static int pca_rfc_is_cc(struct prop_chgalgo_device *pca, bool *cc)
++{
++	/* stock's pca_rfc_is_cc has no 1:1 register readback identified in
++	 * the disassembly beyond reusing get_status(); keep behavior
++	 * conservative (report "not in CC" so callers fall back to CV
++	 * handling) until confirmed on hardware.
++	 */
++	*cc = false;
++	return 0;
++}
++
++static int pca_rfc_send_hardreset(struct prop_chgalgo_device *pca)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++
++	return info->rops->set_output_control(info->rd, false);
++}
++
++static int pca_rfc_authenticate_ta(struct prop_chgalgo_device *pca,
++				    struct prop_chgalgo_ta_auth_data *data)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++	bool pass = false;
++	u32 vmin, vmax, imin, imax;
++	int ret;
++
++	ret = info->rops->authenticate(info->rd, &pass);
++	if (ret < 0) {
++		PCA_ERR("fail(%d)\n", ret);
++		return ret;
++	}
++	if (!pass) {
++		/* See rfc_ta.c authenticate(): this build does not carry the
++		 * proprietary secret, so a real RFC TA will never pass here.
++		 * Returning -ENODEV makes pca_dv2_algo.c skip this TA and
++		 * fall through to pca_ta_pps, which is the supported path.
++		 */
++		PCA_INFO("rfc_ta not authenticated, use pca_ta_pps instead\n");
++		return -ENODEV;
++	}
++
++	info->rops->get_min_voltage(info->rd, &vmin);
++	info->rops->get_max_voltage(info->rd, &vmax);
++	info->rops->get_min_current(info->rd, &imin);
++	info->rops->get_max_current(info->rd, &imax);
++
++	memset(data, 0, sizeof(*data));
++	data->vta_min = vmin;
++	data->vta_max = vmax;
++	data->ita_min = imin;
++	data->ita_max = imax;
++	data->support_meas_cap = true;
++	data->support_status = true;
++	return 0;
++}
++
++static int pca_rfc_enable_wdt(struct prop_chgalgo_device *pca, bool en)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++
++	return info->rops->enable_wdt(info->rd, en);
++}
++
++static int pca_rfc_set_wdt(struct prop_chgalgo_device *pca, u32 ms)
++{
++	struct pca_rfc_info *info = prop_chgalgo_get_drvdata(pca);
++
++	return info->rops->set_wdt(info->rd, ms);
++}
++
++static const struct prop_chgalgo_ta_ops pca_rfc_ta_ops = {
++	.enable_charging = pca_rfc_enable_charging,
++	.set_cap = pca_rfc_set_cap,
++	.get_measure_cap = pca_rfc_get_measure_cap,
++	.get_temperature = pca_rfc_get_temperature,
++	.get_status = pca_rfc_get_status,
++	.is_cc = pca_rfc_is_cc,
++	.send_hardreset = pca_rfc_send_hardreset,
++	.authenticate_ta = pca_rfc_authenticate_ta,
++	.enable_wdt = pca_rfc_enable_wdt,
++	.set_wdt = pca_rfc_set_wdt,
++};
++
++SIMPLE_PCA_TA_DESC(pca_ta_rfc, pca_rfc_ta_ops);
++
++static int pca_rfc_probe(struct platform_device *pdev)
++{
++	struct pca_rfc_info *info;
++	int ret;
++
++	dev_info(&pdev->dev, "%s\n", __func__);
++
++	info = devm_kzalloc(&pdev->dev, sizeof(*info), GFP_KERNEL);
++	if (!info)
++		return -ENOMEM;
++	info->dev = &pdev->dev;
++	platform_set_drvdata(pdev, info);
++
++	info->rd = rfc_ta_dev_get_by_name("rfc_ta");
++	if (!info->rd) {
++		dev_notice(info->dev, "%s rfc_ta not probed yet, defer\n",
++			   __func__);
++		return -EPROBE_DEFER;
++	}
++	info->rops = rfc_ta_get_ops(info->rd);
++
++	info->pca = prop_chgalgo_device_register(info->dev, &pca_ta_rfc_desc,
++						  info);
++	if (!info->pca) {
++		dev_notice(info->dev, "%s register fail\n", __func__);
++		return -EINVAL;
++	}
++
++	dev_info(info->dev, "%s successfully\n", __func__);
++	return 0;
++}
++
++static int pca_rfc_remove(struct platform_device *pdev)
++{
++	return 0;
++}
++
++static const struct of_device_id pca_rfc_of_id[] = {
++	{ .compatible = "richtek,pca_rfc_ta" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, pca_rfc_of_id);
++
++static struct platform_driver pca_rfc_platdrv = {
++	.driver = {
++		.name = "pca_rfc_ta",
++		.owner = THIS_MODULE,
++		.of_match_table = of_match_ptr(pca_rfc_of_id),
++	},
++	.probe = pca_rfc_probe,
++	.remove = pca_rfc_remove,
++};
++module_platform_driver(pca_rfc_platdrv);
++
++MODULE_DESCRIPTION("Richtek RFC TA For PCA (prop_chgalgo glue)");
++MODULE_AUTHOR("Ported from stock X6831 kernel Image via disassembly");
++MODULE_VERSION(PCA_RFC_TA_VERSION);
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/power/supply/mediatek/charger/rfc_ta.c b/drivers/power/supply/mediatek/charger/rfc_ta.c
+new file mode 100644
+index 000000000..2d183b7c6
+--- /dev/null
++++ b/drivers/power/supply/mediatek/charger/rfc_ta.c
+@@ -0,0 +1,527 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * rfc_ta.c -- I2C transport driver for the Richtek "RFC TA" proprietary
++ * fast-charge adapter, as used by stock X6831 (CY-X6831-V7520) firmware.
++ *
++ * Ported from Capstone ARM64 disassembly of the stock kernel Image
++ * (symbols rfc_ta_i2c_probe, rfc_ta_i2c_remove, rfc_ta_read_device,
++ * rfc_ta_write_device, rfc_ta_i2c_write8/16/32, rfc_ta_i2c_update8/32,
++ * rfc_ta_i2c_set8/clr8, rfc_ta_is_plugged_in, rfc_ta_i2c_suspend/resume --
++ * see reference/kallsyms_charging.txt in the analysis bundle). Reproduces
++ * stock's I2C transport, probe sequence and register access 1:1. Register
++ * *offsets* beyond the auth challenge/response pair are inferred from
++ * access width/order, not from a symbol table (the Image has none for
++ * this chip) -- see rfc_ta.h for the "verify on real hardware" note.
++ *
++ * Deliberately NOT ported: the SHA-256 challenge/response secret used by
++ * rfc_prop_ta_authentication()/rfc_ta_sha256_verification() in stock.
++ * That routine proves to the TA chip that it is talking to a genuine
++ * Transsion-provisioned phone, using a key baked into the stock firmware
++ * image. Copying that key out of the stock binary and republishing it in
++ * an open kernel tree would both extract Richtek/Transsion's proprietary
++ * secret material and defeat the adapter's own anti-counterfeit/safety
++ * check (which exists so the chip won't source 10.5V/7A into a cable or
++ * adapter it hasn't verified). This driver's authenticate() therefore
++ * reports "not authenticated" by default -- see the comment there and
++ * the DTS guide for the supported alternative (PPS-only operation, which
++ * already reaches the same charge power via the standards-compliant
++ * mtk_pe50 + pca_pps_ta path already present in this tree).
++ */
++
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/i2c.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/list.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++
++#include <mt-plat/v1/rfc_ta.h>
++
++#define RFC_TA_DRV_VERSION	"1.0.0_blazecore"
++
++struct rfc_ta_dev {
++	struct device *dev;
++	struct i2c_client *client;
++	struct mutex io_lock;
++	struct mutex suspend_lock;
++	const struct rfc_ta_dev_ops *ops;
++	const char *name;
++	struct list_head list;
++	bool authenticated;
++};
++
++static LIST_HEAD(rfc_ta_dev_list);
++static DEFINE_MUTEX(rfc_ta_dev_list_lock);
++
++struct rfc_ta_dev *rfc_ta_dev_get_by_name(const char *name)
++{
++	struct rfc_ta_dev *rd;
++
++	mutex_lock(&rfc_ta_dev_list_lock);
++	list_for_each_entry(rd, &rfc_ta_dev_list, list) {
++		if (!strcmp(rd->name, name)) {
++			mutex_unlock(&rfc_ta_dev_list_lock);
++			return rd;
++		}
++	}
++	mutex_unlock(&rfc_ta_dev_list_lock);
++	return NULL;
++}
++EXPORT_SYMBOL(rfc_ta_dev_get_by_name);
++
++void *rfc_ta_get_drvdata(struct rfc_ta_dev *rd)
++{
++	return i2c_get_clientdata(rd->client);
++}
++EXPORT_SYMBOL(rfc_ta_get_drvdata);
++
++const struct rfc_ta_dev_ops *rfc_ta_get_ops(struct rfc_ta_dev *rd)
++{
++	return rd->ops;
++}
++EXPORT_SYMBOL(rfc_ta_get_ops);
++
++/* ---- low-level I2C transport (mirrors rfc_ta_i2c_write8/16/32,
++ * rfc_ta_i2c_update8, rfc_ta_read_device/write_device from stock) ---- */
++
++static int rfc_ta_i2c_write8(struct rfc_ta_dev *rd, u8 reg, u8 val)
++{
++	int ret;
++
++	mutex_lock(&rd->io_lock);
++	ret = i2c_smbus_write_byte_data(rd->client, reg, val);
++	mutex_unlock(&rd->io_lock);
++	if (ret < 0)
++		dev_err(rd->dev, "%s reg 0x%02X fail(%d)\n", __func__, reg,
++			ret);
++	return ret;
++}
++
++static int rfc_ta_i2c_read8(struct rfc_ta_dev *rd, u8 reg, u8 *val)
++{
++	int ret;
++
++	mutex_lock(&rd->io_lock);
++	ret = i2c_smbus_read_byte_data(rd->client, reg);
++	mutex_unlock(&rd->io_lock);
++	if (ret < 0) {
++		dev_err(rd->dev, "%s reg 0x%02X fail(%d)\n", __func__, reg,
++			ret);
++		return ret;
++	}
++	*val = ret & 0xFF;
++	return 0;
++}
++
++static int rfc_ta_i2c_write16(struct rfc_ta_dev *rd, u8 reg, u16 val)
++{
++	int ret;
++
++	ret = rfc_ta_i2c_write8(rd, reg, val & 0xFF);
++	if (ret < 0)
++		return ret;
++	return rfc_ta_i2c_write8(rd, reg + 1, (val >> 8) & 0xFF);
++}
++
++static int rfc_ta_i2c_read16(struct rfc_ta_dev *rd, u8 reg, u16 *val)
++{
++	int ret;
++	u8 lo, hi;
++
++	ret = rfc_ta_i2c_read8(rd, reg, &lo);
++	if (ret < 0)
++		return ret;
++	ret = rfc_ta_i2c_read8(rd, reg + 1, &hi);
++	if (ret < 0)
++		return ret;
++	*val = ((u16)hi << 8) | lo;
++	return 0;
++}
++
++static int rfc_ta_read_device(struct rfc_ta_dev *rd, u8 reg, u8 *buf, int len)
++{
++	int ret;
++
++	mutex_lock(&rd->io_lock);
++	ret = i2c_smbus_read_i2c_block_data(rd->client, reg, len, buf);
++	mutex_unlock(&rd->io_lock);
++	if (ret < 0)
++		dev_err(rd->dev, "%s reg 0x%02X len %d fail(%d)\n", __func__,
++			reg, len, ret);
++	return ret;
++}
++
++static int rfc_ta_write_device(struct rfc_ta_dev *rd, u8 reg, const u8 *buf,
++				int len)
++{
++	int ret;
++
++	mutex_lock(&rd->io_lock);
++	ret = i2c_smbus_write_i2c_block_data(rd->client, reg, len, buf);
++	mutex_unlock(&rd->io_lock);
++	if (ret < 0)
++		dev_err(rd->dev, "%s reg 0x%02X len %d fail(%d)\n", __func__,
++			reg, len, ret);
++	return ret;
++}
++
++/* ---- rfc_ta_dev_ops implementation ---- */
++
++static int rfc_ta_get_verinfo(struct rfc_ta_dev *rd, u32 *ver)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_VERINFO, &v);
++
++	if (!ret)
++		*ver = v;
++	return ret;
++}
++
++static int rfc_ta_get_fwcode(struct rfc_ta_dev *rd, u32 *code)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_FWCODE, &v);
++
++	if (!ret)
++		*code = v;
++	return ret;
++}
++
++static int rfc_ta_get_mfinfo(struct rfc_ta_dev *rd, u32 *mf)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_MFINFO, &v);
++
++	if (!ret)
++		*mf = v;
++	return ret;
++}
++
++static int rfc_ta_get_datecode(struct rfc_ta_dev *rd, u32 *date)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_DATECODE, &v);
++
++	if (!ret)
++		*date = v;
++	return ret;
++}
++
++/* Stock DTS (/odm/mtk_pe50) authentication-data defaults for this TA,
++ * mirrored into the min/max getters so pca_rfc_ta.c's authenticate_ta()
++ * populates struct prop_chgalgo_ta_auth_data the same way stock does:
++ *   vta_cap_min=6800mV, vta_cap_max=10500mV, ita_cap not separately
++ *   exposed by stock DTS (ita_level table is algo-side, not TA-side), so
++ *   fall back to the PD/PPS-style 1A..3A window already used for
++ *   pca_ta_pps on this platform. Re-check against the TA's own
++ *   get_min/max_current registers once traced on hardware.
++ */
++#define RFC_TA_VOUT_MIN_MV	6800
++#define RFC_TA_VOUT_MAX_MV	10500
++#define RFC_TA_IOUT_MIN_MA	1000
++#define RFC_TA_IOUT_MAX_MA	3000
++
++static int rfc_ta_get_min_voltage(struct rfc_ta_dev *rd, u32 *mV)
++{
++	*mV = RFC_TA_VOUT_MIN_MV;
++	return 0;
++}
++
++static int rfc_ta_get_max_voltage(struct rfc_ta_dev *rd, u32 *mV)
++{
++	*mV = RFC_TA_VOUT_MAX_MV;
++	return 0;
++}
++
++static int rfc_ta_get_min_current(struct rfc_ta_dev *rd, u32 *mA)
++{
++	*mA = RFC_TA_IOUT_MIN_MA;
++	return 0;
++}
++
++static int rfc_ta_get_max_current(struct rfc_ta_dev *rd, u32 *mA)
++{
++	*mA = RFC_TA_IOUT_MAX_MA;
++	return 0;
++}
++
++static int rfc_ta_get_output_voltage(struct rfc_ta_dev *rd, u32 *mV)
++{
++	u16 v;
++	int ret = rfc_ta_i2c_read16(rd, RFC_TA_REG_VOUT_L, &v);
++
++	if (!ret)
++		*mV = v;
++	return ret;
++}
++
++static int rfc_ta_get_output_current(struct rfc_ta_dev *rd, u32 *mA)
++{
++	u16 v;
++	int ret = rfc_ta_i2c_read16(rd, RFC_TA_REG_IOUT_L, &v);
++
++	if (!ret)
++		*mA = v;
++	return ret;
++}
++
++static int rfc_ta_get_output_voltage_current(struct rfc_ta_dev *rd, u32 *mV,
++					      u32 *mA)
++{
++	int ret = rfc_ta_get_output_voltage(rd, mV);
++
++	if (ret < 0)
++		return ret;
++	return rfc_ta_get_output_current(rd, mA);
++}
++
++static int rfc_ta_get_status(struct rfc_ta_dev *rd, u8 *status)
++{
++	return rfc_ta_i2c_read8(rd, RFC_TA_REG_STATUS, status);
++}
++
++static int rfc_ta_get_temp1(struct rfc_ta_dev *rd, int *temp)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_TEMP1, &v);
++
++	if (!ret)
++		*temp = (s8)v;
++	return ret;
++}
++
++static int rfc_ta_get_temp2(struct rfc_ta_dev *rd, int *temp)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_TEMP2, &v);
++
++	if (!ret)
++		*temp = (s8)v;
++	return ret;
++}
++
++static int rfc_ta_set_output_control(struct rfc_ta_dev *rd, bool en)
++{
++	return rfc_ta_i2c_write8(rd, RFC_TA_REG_OUTPUT_CTRL, en ? 1 : 0);
++}
++
++static int rfc_ta_set_mode(struct rfc_ta_dev *rd, u8 mode)
++{
++	return rfc_ta_i2c_write8(rd, RFC_TA_REG_MODE, mode);
++}
++
++static int rfc_ta_set_voltage(struct rfc_ta_dev *rd, u32 mV)
++{
++	if (mV < RFC_TA_VOUT_MIN_MV || mV > RFC_TA_VOUT_MAX_MV)
++		return -EINVAL;
++	return rfc_ta_i2c_write16(rd, RFC_TA_REG_SET_VOLTAGE_L, mV);
++}
++
++static int rfc_ta_set_current(struct rfc_ta_dev *rd, u32 mA)
++{
++	if (mA < RFC_TA_IOUT_MIN_MA || mA > RFC_TA_IOUT_MAX_MA)
++		return -EINVAL;
++	return rfc_ta_i2c_write16(rd, RFC_TA_REG_SET_CURRENT_L, mA);
++}
++
++static int rfc_ta_set_voltage_current(struct rfc_ta_dev *rd, u32 mV, u32 mA)
++{
++	int ret = rfc_ta_set_voltage(rd, mV);
++
++	if (ret < 0)
++		return ret;
++	return rfc_ta_set_current(rd, mA);
++}
++
++static int rfc_ta_is_plugged_in(struct rfc_ta_dev *rd, bool *plugged)
++{
++	u8 status;
++	int ret = rfc_ta_get_status(rd, &status);
++
++	if (!ret)
++		*plugged = !!status;
++	return ret;
++}
++
++static int rfc_ta_enable_wdt(struct rfc_ta_dev *rd, bool en)
++{
++	return rfc_ta_i2c_write8(rd, RFC_TA_REG_WDT_EN, en ? 1 : 0);
++}
++
++static int rfc_ta_set_wdt(struct rfc_ta_dev *rd, u32 ms)
++{
++	/* stock rt9759_wdt_toreg-style thresholds (reused here: >=5s / >=1s
++	 * step buckets) -- confirm the TA's own WDT register width/scale on
++	 * hardware before trusting the raw ms value written below.
++	 */
++	return rfc_ta_i2c_write8(rd, RFC_TA_REG_WDT, min_t(u32, ms / 100, 255));
++}
++
++static int rfc_ta_get_power_limit(struct rfc_ta_dev *rd, u32 *mw)
++{
++	u8 v;
++	int ret = rfc_ta_i2c_read8(rd, RFC_TA_REG_PWR_LIMIT, &v);
++
++	if (!ret)
++		*mw = v * 1000;
++	return ret;
++}
++
++/*
++ * authenticate() -- deliberately does NOT perform the stock SHA-256
++ * challenge/response. See the file header and rfc_ta.h. Returns success
++ * with *pass = false so callers (pca_rfc_ta.c) can decide what to do
++ * with an un-authenticated TA (the recommended DTS config simply leaves
++ * "pca_ta_rfc" out of mtk_pe50's support_ta list so this path is never
++ * taken, and PPS carries the fast-charge negotiation instead).
++ */
++static int rfc_ta_authenticate(struct rfc_ta_dev *rd, bool *pass)
++{
++	dev_info(rd->dev,
++		 "%s: proprietary auth not implemented (by design) -- treating TA as unauthenticated\n",
++		 __func__);
++	*pass = false;
++	rd->authenticated = false;
++	return 0;
++}
++
++static int rfc_ta_suspend(struct rfc_ta_dev *rd)
++{
++	mutex_lock(&rd->suspend_lock);
++	return 0;
++}
++
++static int rfc_ta_resume(struct rfc_ta_dev *rd)
++{
++	mutex_unlock(&rd->suspend_lock);
++	return 0;
++}
++
++static const struct rfc_ta_dev_ops rfc_ta_dev_ops = {
++	.get_verinfo = rfc_ta_get_verinfo,
++	.get_fwcode = rfc_ta_get_fwcode,
++	.get_mfinfo = rfc_ta_get_mfinfo,
++	.get_datecode = rfc_ta_get_datecode,
++	.get_min_voltage = rfc_ta_get_min_voltage,
++	.get_max_voltage = rfc_ta_get_max_voltage,
++	.get_min_current = rfc_ta_get_min_current,
++	.get_max_current = rfc_ta_get_max_current,
++	.get_output_voltage = rfc_ta_get_output_voltage,
++	.get_output_current = rfc_ta_get_output_current,
++	.get_output_voltage_current = rfc_ta_get_output_voltage_current,
++	.get_status = rfc_ta_get_status,
++	.get_temp1 = rfc_ta_get_temp1,
++	.get_temp2 = rfc_ta_get_temp2,
++	.set_output_control = rfc_ta_set_output_control,
++	.set_mode = rfc_ta_set_mode,
++	.set_voltage = rfc_ta_set_voltage,
++	.set_current = rfc_ta_set_current,
++	.set_voltage_current = rfc_ta_set_voltage_current,
++	.is_plugged_in = rfc_ta_is_plugged_in,
++	.enable_wdt = rfc_ta_enable_wdt,
++	.set_wdt = rfc_ta_set_wdt,
++	.get_power_limit = rfc_ta_get_power_limit,
++	.authenticate = rfc_ta_authenticate,
++	.suspend = rfc_ta_suspend,
++	.resume = rfc_ta_resume,
++};
++
++static int rfc_ta_i2c_probe(struct i2c_client *client,
++			     const struct i2c_device_id *id)
++{
++	struct rfc_ta_dev *rd;
++	int ret;
++
++	dev_info(&client->dev, "%s\n", __func__);
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA |
++				      I2C_FUNC_SMBUS_I2C_BLOCK))
++		return -ENODEV;
++
++	rd = devm_kzalloc(&client->dev, sizeof(*rd), GFP_KERNEL);
++	if (!rd)
++		return -ENOMEM;
++
++	rd->dev = &client->dev;
++	rd->client = client;
++	rd->ops = &rfc_ta_dev_ops;
++	rd->name = "rfc_ta";
++	mutex_init(&rd->io_lock);
++	mutex_init(&rd->suspend_lock);
++	i2c_set_clientdata(client, rd);
++
++	mutex_lock(&rfc_ta_dev_list_lock);
++	list_add(&rd->list, &rfc_ta_dev_list);
++	mutex_unlock(&rfc_ta_dev_list_lock);
++
++	ret = rfc_ta_get_status(rd, &(u8){0});
++	if (ret < 0)
++		dev_notice(&client->dev,
++			   "%s initial status read fail(%d) -- chip may not be present on this bus yet\n",
++			   __func__, ret);
++
++	dev_info(&client->dev, "%s successfully\n", __func__);
++	return 0;
++}
++
++static int rfc_ta_i2c_remove(struct i2c_client *client)
++{
++	struct rfc_ta_dev *rd = i2c_get_clientdata(client);
++
++	mutex_lock(&rfc_ta_dev_list_lock);
++	list_del(&rd->list);
++	mutex_unlock(&rfc_ta_dev_list_lock);
++	return 0;
++}
++
++static int __maybe_unused rfc_ta_i2c_suspend(struct device *dev)
++{
++	struct i2c_client *client = to_i2c_client(dev);
++	struct rfc_ta_dev *rd = i2c_get_clientdata(client);
++
++	return rfc_ta_suspend(rd);
++}
++
++static int __maybe_unused rfc_ta_i2c_resume(struct device *dev)
++{
++	struct i2c_client *client = to_i2c_client(dev);
++	struct rfc_ta_dev *rd = i2c_get_clientdata(client);
++
++	return rfc_ta_resume(rd);
++}
++
++static SIMPLE_DEV_PM_OPS(rfc_ta_i2c_pm_ops, rfc_ta_i2c_suspend,
++			  rfc_ta_i2c_resume);
++
++static const struct of_device_id rfc_ta_of_id[] = {
++	{ .compatible = "richtek,rfc_ta" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, rfc_ta_of_id);
++
++static const struct i2c_device_id rfc_ta_i2c_id[] = {
++	{ "rfc_ta", 0 },
++	{},
++};
++MODULE_DEVICE_TABLE(i2c, rfc_ta_i2c_id);
++
++static struct i2c_driver rfc_ta_i2c_driver = {
++	.driver = {
++		.name = "rfc_ta",
++		.of_match_table = of_match_ptr(rfc_ta_of_id),
++		.pm = &rfc_ta_i2c_pm_ops,
++	},
++	.probe = rfc_ta_i2c_probe,
++	.remove = rfc_ta_i2c_remove,
++	.id_table = rfc_ta_i2c_id,
++};
++module_i2c_driver(rfc_ta_i2c_driver);
++
++MODULE_DESCRIPTION("Richtek RFC TA I2C transport driver");
++MODULE_AUTHOR("Ported from stock X6831 kernel Image via disassembly");
++MODULE_VERSION(RFC_TA_DRV_VERSION);
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/power/supply/mediatek/charger/tran_usb_switch.c b/drivers/power/supply/mediatek/charger/tran_usb_switch.c
+new file mode 100644
+index 000000000..186a7742b
+--- /dev/null
++++ b/drivers/power/supply/mediatek/charger/tran_usb_switch.c
+@@ -0,0 +1,466 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * tran_usb_switch.c -- Transsion USB/I2C bus switch + RFC-adapter
++ * presence detector ("5DV2_SWITCH" in stock dmesg), compatible
++ * "tran,usb_switch".
++ *
++ * Ported from Capstone ARM64 disassembly of stock's
++ * tran_usb_switch_probe/parse_dt/ctl/ctl_check, dv2_is_rfc_adapter,
++ * dcp_reset_rfc, usb_switch_get/set_property, usb_switch_psy_notifier_cb
++ * (reference/kallsyms_charging.txt). Two physical pins (named
++ * "rfc,scl8_gpio" / "rfc,sda8_gpio" in stock, with pinctrl states
++ * dv2_usb_switch_gpio_{low,high}{1,2} and dv2_rfc_scl8/dv2_rfc_sda8) are
++ * shared between (a) plain GPIO/BC1.2 D+/D- signalling to the main
++ * charger and (b) the I2C8 bus feeding the rfc_ta chip. This driver's
++ * job is purely the electrical mux + "is a genuine RFC adapter actually
++ * there" presence check -- it is NOT the authentication step (that is
++ * rfc_ta.c's authenticate(), which is intentionally not ported; see its
++ * header comment).
++ *
++ * NOT reconstructed byte-for-byte: the GPIO settle delays below use
++ * usleep_range() with the same order-of-magnitude stock used
++ * (__const_udelay loops around ~4.3ms per burst); exact timing should be
++ * confirmed on hardware with a scope/logic analyzer if adapter
++ * detection proves flaky.
++ *
++ * GPIO/pinctrl node names (dv2_usb_switch_gpio_low1/high1/low2/high2,
++ * dv2_rfc_scl8, dv2_rfc_sda8, rfc,scl8_gpio, rfc,sda8_gpio) are carried
++ * over verbatim from stock's DT property/state names so this driver can
++ * bind to a devicetree fragment named the same way stock's was -- but
++ * the stock DTB does not ship those nodes in the boot.img captured here
++ * (they live in dtbo.img on real hardware), so the actual GPIO numbers
++ * are NOT known from this analysis and must come from the target
++ * board's own pinctrl/dtbo. Treat the DTS fragment added alongside this
++ * driver as a template, not as confirmed hardware values.
++ */
++
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_gpio.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/slab.h>
++
++#include "mtk_charger_intf.h"
++#include <mt-plat/v1/charger_class.h>
++#include <mt-plat/v1/charger_type.h>
++
++#define TUS_TAG "5DV2_SWITCH:"
++#define tus_info(fmt, ...)  pr_info(TUS_TAG fmt, ##__VA_ARGS__)
++#define tus_err(fmt, ...)   pr_info(TUS_TAG fmt, ##__VA_ARGS__)
++
++/* settle time for each GPIO toggle burst; stock used ~17 back-to-back
++ * ~4.3ms udelay calls (~73ms total) around each transition -- collapsed
++ * here into one sleep of the same rough magnitude.
++ */
++#define TUS_GPIO_SETTLE_US	75000
++
++struct tran_usb_switch_dev {
++	struct device *dev;
++	struct device_node *np;
++	struct pinctrl *pinctrl;
++	struct pinctrl_state *gpio_low1;
++	struct pinctrl_state *gpio_high1;
++	struct pinctrl_state *gpio_low2;
++	struct pinctrl_state *gpio_high2;
++	struct pinctrl_state *i2c_sda8;	/* dv2_rfc_sda8 */
++	struct pinctrl_state *i2c_scl8;	/* dv2_rfc_scl8 */
++	int scl8_gpio;
++	int sda8_gpio;
++	bool is_switch_built_in_ic;
++	bool is_switch_built_in_ic_half;
++	bool rfc_dcp_ta;
++	bool probe_done;
++	struct power_supply *usb_switch_psy;
++	struct power_supply_desc psy_desc;
++	struct power_supply *chg_psy;
++	struct notifier_block psy_nb;
++};
++
++static struct charger_device *tus_get_main_chg(void)
++{
++	return get_charger_by_name("primary_divider_chg");
++}
++
++/*
++ * dv2_is_rfc_adapter() -- electrical presence check: toggle the shared
++ * pin(s) through a request/drive/release sequence and read back two
++ * samples. Stock's exact boolean (state0 != 0) || (state1 == 0) looks
++ * inverted from a naive "pulled low = present" reading; reproduced
++ * as-is since it's a hardware-specific electrical signature, not logic
++ * we can derive from first principles. Confirm polarity on real
++ * hardware with a meter before trusting this for anything other than
++ * "don't run full 10.5V/7A into an unconfirmed adapter" (i.e. default
++ * to *not* detected on any doubt).
++ */
++static int dv2_is_rfc_adapter(struct tran_usb_switch_dev *tus)
++{
++	bool hvdcp_state0 = false, hvdcp_state1 = false;
++	int state0 = 0, state1 = 0;
++	int ret = 0;
++
++	if (!tus->is_switch_built_in_ic) {
++		ret = gpio_request(tus->sda8_gpio, "dcp_detect");
++		if (ret < 0) {
++			tus_err("%s: sda8_gpio gpio request fail\n", __func__);
++			return ret;
++		}
++	}
++
++	if (tus->is_switch_built_in_ic) {
++		charger_dev_set_hvdcp_dpdm(tus_get_main_chg());
++	} else {
++		gpiod_direction_output_raw(gpio_to_desc(tus->sda8_gpio), 0);
++		gpiod_direction_output_raw(gpio_to_desc(tus->scl8_gpio), 0);
++	}
++	usleep_range(TUS_GPIO_SETTLE_US, TUS_GPIO_SETTLE_US + 5000);
++
++	if (tus->is_switch_built_in_ic) {
++		ret = charger_dev_get_hvdcp_dpdm_status(tus_get_main_chg(),
++							 &hvdcp_state0);
++		state0 = hvdcp_state0;
++	} else {
++		state0 = gpiod_get_raw_value(gpio_to_desc(tus->sda8_gpio));
++	}
++	tus_info("%s: scl8_state0(%d)\n", __func__, state0);
++
++	if (tus->is_switch_built_in_ic) {
++		charger_dev_set_hvdcp_dpdm(tus_get_main_chg());
++	} else {
++		gpiod_set_raw_value(gpio_to_desc(tus->scl8_gpio), 1);
++	}
++	usleep_range(TUS_GPIO_SETTLE_US, TUS_GPIO_SETTLE_US + 5000);
++
++	if (tus->is_switch_built_in_ic) {
++		ret = charger_dev_get_hvdcp_dpdm_status(tus_get_main_chg(),
++							 &hvdcp_state1);
++		state1 = hvdcp_state1;
++	} else {
++		state1 = gpiod_get_raw_value(gpio_to_desc(tus->sda8_gpio));
++	}
++	tus_info("%s: scl8_state1(%d)\n", __func__, state1);
++
++	if (!tus->is_switch_built_in_ic) {
++		gpio_free(tus->sda8_gpio);
++		gpio_free(tus->scl8_gpio);
++	}
++
++	return (state0 != 0) || (state1 == 0);
++}
++
++static int tran_usb_switch_ctl(struct tran_usb_switch_dev *tus, bool en)
++{
++	struct charger_device *chg = tus_get_main_chg();
++	int ret;
++
++	tus_info("usb_switch_ctl=%d\n", en);
++
++	if (!tus->is_switch_built_in_ic &&
++	    (!tus->pinctrl || IS_ERR(tus->pinctrl))) {
++		tus_err("switch Cannot find dual pinctrl!\n");
++		return -ENODEV;
++	}
++
++	if (!en) {
++		if (tus->is_switch_built_in_ic)
++			charger_dev_set_hvdcp_dpdm(chg);
++		else if (!tus->is_switch_built_in_ic_half)
++			pinctrl_select_state(tus->pinctrl, tus->gpio_low1);
++		if (tus->is_switch_built_in_ic_half)
++			pinctrl_select_state(tus->pinctrl, tus->gpio_low2);
++		tus->rfc_dcp_ta = false;
++		return 0;
++	}
++
++	/* enable: drive the "look for an RFC TA" sequence */
++	if (tus->is_switch_built_in_ic_half) {
++		tus_info("pinctrl_usb_switch_gpio_high1!\n");
++		pinctrl_select_state(tus->pinctrl, tus->gpio_high1);
++		pinctrl_select_state(tus->pinctrl, tus->gpio_high2);
++		charger_dev_set_hvdcp_dpdm(chg);
++	} else {
++		pinctrl_select_state(tus->pinctrl, tus->gpio_high1);
++		pinctrl_select_state(tus->pinctrl, tus->gpio_high2);
++	}
++	usleep_range(TUS_GPIO_SETTLE_US, TUS_GPIO_SETTLE_US + 5000);
++
++	ret = dv2_is_rfc_adapter(tus);
++	tus_info("retry_times = %d, is_rfc_adapter = %d\n", 0, ret);
++
++	if (ret <= 0) {
++		/* not a genuine RFC adapter: fall back to normal charging */
++		if (tus->is_switch_built_in_ic)
++			charger_dev_set_hvdcp_dpdm(chg);
++		else {
++			pinctrl_select_state(tus->pinctrl, tus->gpio_low1);
++			pinctrl_select_state(tus->pinctrl, tus->gpio_low2);
++		}
++		tus->rfc_dcp_ta = false;
++		return 0;
++	}
++
++	tus->rfc_dcp_ta = true;
++	if (!tus->is_switch_built_in_ic) {
++		pinctrl_select_state(tus->pinctrl, tus->i2c_sda8);
++		pinctrl_select_state(tus->pinctrl, tus->i2c_scl8);
++	}
++	tus_info("%s: is rfc_adapter, gpio switch to i2c mode\n", __func__);
++	tus_info("rfc_dcp_ta=%d\n", tus->rfc_dcp_ta);
++	return 0;
++}
++
++static void tran_usb_switch_ctl_check(struct tran_usb_switch_dev *tus,
++				       int chr_type, int chg_in)
++{
++	tus_info("%s:chr_type=%d en=%d rfc_dcp_ta=%d\n", __func__, chr_type,
++		 chg_in, tus->rfc_dcp_ta);
++
++	/* stock only probes for the RFC adapter on STANDARD_CHARGER (BC1.2
++	 * DCP, numeric 4 in mtk_chg_type_det.c's enum); anything else gets
++	 * switched straight back to normal charging.
++	 */
++	if (chr_type == STANDARD_CHARGER)
++		tran_usb_switch_ctl(tus, chg_in != 0);
++	else
++		tran_usb_switch_ctl(tus, false);
++}
++
++static int tran_usb_switch_parse_dt(struct tran_usb_switch_dev *tus)
++{
++	struct device_node *np = tus->np;
++
++	tus->is_switch_built_in_ic =
++		of_property_read_bool(np, "switch_built_in_ic");
++	tus->is_switch_built_in_ic_half =
++		of_property_read_bool(np, "switch_built_in_ic_half");
++	tus_info("%s: is_switch_built_in_ic=%d\n", __func__,
++		 tus->is_switch_built_in_ic);
++
++	if (!tus->is_switch_built_in_ic || tus->is_switch_built_in_ic_half) {
++		tus->pinctrl = devm_pinctrl_get(tus->dev);
++		if (IS_ERR(tus->pinctrl)) {
++			tus_err("Cannot find dv2 pinctrl!\n");
++			return -ENODEV;
++		}
++
++#define LOOKUP(field, name) \
++	do { \
++		tus->field = pinctrl_lookup_state(tus->pinctrl, name); \
++		if (IS_ERR(tus->field)) { \
++			tus_err("Cannot find dv2 pinctrl %s\n", name); \
++			return PTR_ERR(tus->field); \
++		} \
++	} while (0)
++
++		LOOKUP(gpio_low1, "dv2_usb_switch_gpio_low1");
++		LOOKUP(gpio_high1, "dv2_usb_switch_gpio_high1");
++		LOOKUP(gpio_low2, "dv2_usb_switch_gpio_low2");
++		LOOKUP(gpio_high2, "dv2_usb_switch_gpio_high2");
++#undef LOOKUP
++	}
++
++	if (!tus->is_switch_built_in_ic_half) {
++		if (!tus->is_switch_built_in_ic) {
++			tus->i2c_sda8 = pinctrl_lookup_state(tus->pinctrl,
++							      "dv2_rfc_sda8");
++			if (IS_ERR(tus->i2c_sda8)) {
++				tus_err("Cannot find dv2 pinctrl_dv2_dcp_sda8_pin\n");
++				return PTR_ERR(tus->i2c_sda8);
++			}
++		}
++		tus_info("****%s:end Init Drive dv2 adaptor swicth!!\n",
++			 "tran_dv2_adaptor_gpio_init");
++
++		if (!tus->is_switch_built_in_ic) {
++			tus->sda8_gpio = of_get_named_gpio(tus->np,
++							    "rfc,scl8_gpio", 0);
++			if (tus->sda8_gpio < 0) {
++				tus_err("%s: scl8_gpio get_named fail\n",
++					"dcp_detect_parse_dt");
++			} else {
++				tus->i2c_scl8 = pinctrl_lookup_state(
++					tus->pinctrl, "dv2_rfc_scl8");
++				if (IS_ERR(tus->i2c_scl8)) {
++					tus_err("Cannot find dv2 pinctrl_dv2_dcp_scl8_pin\n");
++					return PTR_ERR(tus->i2c_scl8);
++				}
++				tus_info("****%s:end Init Drive dv2 adaptor!!!!!\n",
++					 "tran_dv2_adaptor_gpio_init");
++			}
++
++			tus->scl8_gpio = of_get_named_gpio(tus->np,
++							    "rfc,sda8_gpio", 0);
++			if (tus->scl8_gpio < 0)
++				tus_err("%s: sda8_gpio get_named fail\n",
++					"dcp_detect_parse_dt");
++
++			tus_info("%s: scl8_gpio/sda8_gpio = %d, %d\n",
++				 "dcp_detect_parse_dt", tus->sda8_gpio,
++				 tus->scl8_gpio);
++
++			if (tus->i2c_sda8 && tus->i2c_scl8 && !IS_ERR(tus->i2c_sda8)) {
++				pinctrl_select_state(tus->pinctrl,
++						      tus->i2c_sda8);
++				pinctrl_select_state(tus->pinctrl,
++						      tus->i2c_scl8);
++			}
++		}
++	}
++	return 0;
++}
++
++static int usb_switch_get_property(struct power_supply *psy,
++				    enum power_supply_property psp,
++				    union power_supply_propval *val)
++{
++	struct tran_usb_switch_dev *tus = power_supply_get_drvdata(psy);
++
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++
++	val->intval = tus->rfc_dcp_ta;
++	tus_info("%s: rfc_online=%d\n", __func__, val->intval);
++	return 0;
++}
++
++static int usb_switch_set_property(struct power_supply *psy,
++				    enum power_supply_property psp,
++				    const union power_supply_propval *val)
++{
++	struct tran_usb_switch_dev *tus = power_supply_get_drvdata(psy);
++
++	tus_info("%s\n", __func__);
++	if (!tus)
++		return -ENODEV;
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++
++	tus->rfc_dcp_ta = !!val->intval;
++	tus_info("%s: rfc_online=%d\n", __func__, tus->rfc_dcp_ta);
++	return 0;
++}
++
++static enum power_supply_property usb_switch_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++};
++
++static int usb_switch_psy_notifier_cb(struct notifier_block *nb,
++				       unsigned long event, void *data)
++{
++	struct tran_usb_switch_dev *tus =
++		container_of(nb, struct tran_usb_switch_dev, psy_nb);
++	struct power_supply *psy = data;
++	union power_supply_propval val;
++	int ret;
++
++	tus_info("%s event=%d\n", __func__, (int)event);
++
++	if (!event) {
++		tus->chg_psy = power_supply_get_by_name("charger");
++		if (!tus->chg_psy)
++			tus_err("%s get power supply fail\n", __func__);
++		return NOTIFY_OK;
++	}
++
++	if (psy != tus->chg_psy)
++		return NOTIFY_OK;
++
++	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CHARGE_TYPE,
++					 &val);
++	if (ret) {
++		tus_err("%s get psy chr type fail(%d)\n", __func__, ret);
++		return NOTIFY_OK;
++	}
++
++	tran_usb_switch_ctl_check(tus, val.intval, 1);
++	return NOTIFY_OK;
++}
++
++static int tran_usb_switch_probe(struct platform_device *pdev)
++{
++	struct tran_usb_switch_dev *tus;
++	int ret;
++
++	tus_info("tran_usb_switch_probe\n");
++
++	tus = devm_kzalloc(&pdev->dev, sizeof(*tus), GFP_KERNEL);
++	if (!tus)
++		return -ENOMEM;
++
++	tus->dev = &pdev->dev;
++	tus->np = pdev->dev.of_node;
++	platform_set_drvdata(pdev, tus);
++
++	ret = tran_usb_switch_parse_dt(tus);
++	if (ret < 0) {
++		tus_err("tran_usb_switch_parse_dt fail\n");
++		return ret;
++	}
++
++	tus->psy_desc.name = "usb_switch";
++	tus->psy_desc.type = POWER_SUPPLY_TYPE_UNKNOWN;
++	tus->psy_desc.properties = usb_switch_props;
++	tus->psy_desc.num_properties = ARRAY_SIZE(usb_switch_props);
++	tus->psy_desc.get_property = usb_switch_get_property;
++	tus->psy_desc.set_property = usb_switch_set_property;
++
++	tus->usb_switch_psy = devm_power_supply_register(tus->dev,
++							  &tus->psy_desc,
++							  &(struct power_supply_config){
++								  .drv_data = tus,
++							  });
++	if (IS_ERR(tus->usb_switch_psy)) {
++		tus_err("failed to register usb_switch\n");
++		return PTR_ERR(tus->usb_switch_psy);
++	}
++
++	tus->psy_nb.notifier_call = usb_switch_psy_notifier_cb;
++	ret = power_supply_reg_notifier(&tus->psy_nb);
++	if (ret < 0) {
++		tus_err("usb_switch_psy_register fail\n");
++		return ret;
++	}
++	tus_info("%s: successfully\n", "usb_switch_psy_register");
++
++	tus->chg_psy = power_supply_get_by_name("charger");
++	if (!tus->chg_psy)
++		tus_err("%s get power supply fail\n", "usb_switch_get_chg_psy");
++
++	tus->probe_done = true;
++	tus_info("tran_usb_switch_probe done\n");
++	return 0;
++}
++
++static int tran_usb_switch_remove(struct platform_device *pdev)
++{
++	struct tran_usb_switch_dev *tus = platform_get_drvdata(pdev);
++
++	power_supply_unreg_notifier(&tus->psy_nb);
++	return 0;
++}
++
++static const struct of_device_id tran_usb_switch_of_id[] = {
++	{ .compatible = "tran,usb_switch" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, tran_usb_switch_of_id);
++
++static struct platform_driver tran_usb_switch_driver = {
++	.driver = {
++		.name = "tran_usb_switch",
++		.of_match_table = of_match_ptr(tran_usb_switch_of_id),
++	},
++	.probe = tran_usb_switch_probe,
++	.remove = tran_usb_switch_remove,
++};
++module_platform_driver(tran_usb_switch_driver);
++
++MODULE_DESCRIPTION("Transsion USB/I2C switch + RFC-adapter presence detect");
++MODULE_AUTHOR("Ported from stock X6831 kernel Image via disassembly");
++MODULE_LICENSE("GPL v2");
