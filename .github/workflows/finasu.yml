@@ -46,9 +46,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-         key: ccache-x6831-v2-${{ github.sha }}
-         restore-keys: |
-             ccache-x6831-v2-
+          key: ccache-x6831-v2-${{ github.sha }}
+          restore-keys: |
+            ccache-x6831-v2-
 
       - name: Replace KernelSU-Next with FinaSU
         run: |
