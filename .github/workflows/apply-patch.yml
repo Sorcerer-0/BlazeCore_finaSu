@@ -1,18 +1,13 @@
 name: Apply patch and build
-run-name: ${{ inputs.run_name || inputs.message }}
+run-name: ${{ inputs.message || 'Apply patch and build' }}
 
 on:
   workflow_dispatch:
     inputs:
-      run_name:
-        description: Workflow run name (optional - blank রাখলে commit message ব্যবহার হবে)
+      message:
+        description: Commit message (blank রাখলে .patch ফাইলের নাম ব্যবহার হবে)
         required: false
         type: string
-      message:
-        description: Commit message
-        required: true
-        type: string
-        default: "input: kpd: fix short power press in power-off charging"
 
 permissions:
   contents: write
@@ -36,6 +31,10 @@ jobs:
           if [ ${#PATCHES[@]} -eq 0 ]; then
             echo "No .patch files found."
             exit 1
+          fi
+
+          if [ -z "$MSG" ]; then
+            MSG="${PATCHES[0]%.patch}"
           fi
 
           git config user.name "github-actions[bot]"
