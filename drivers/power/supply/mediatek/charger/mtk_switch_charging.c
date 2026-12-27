@@ -280,14 +280,10 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
 
 		case POWER_SUPPLY_TYPE_USB_DCP:
 		default:
-			/* X6831: values seen in stock logs */
-			if (info->battery_temp < 35) {
-				pdata->input_current_limit = 2400000;
-				pdata->charging_current_limit = 3300000;
-			} else {
-				pdata->input_current_limit = 1600000;
-				pdata->charging_current_limit = 3000000;
-			}
+			pdata->input_current_limit =
+				info->data.ac_charger_input_current;
+			pdata->charging_current_limit =
+				info->data.ac_charger_current;
 			break;
 		}
 		/* stock was only logged up to 36 C */
