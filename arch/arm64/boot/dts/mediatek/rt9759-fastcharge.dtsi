@@ -168,7 +168,7 @@
 	 */
 	tran_usb_switch: tran_usb_switch {
 		compatible = "tran,usb_switch";
-		status = "okay"; /* pins now confirmed against real dtbo.img */
+		status = "disabled"; /* disable until pca_ta_rfc auth is implemented */
 		rfc,scl8_gpio = <&pio 110 0x0>;
 		rfc,sda8_gpio = <&pio 112 0x0>;
 		pinctrl-names = "default",

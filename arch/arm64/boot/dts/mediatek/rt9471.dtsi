@@ -33,9 +33,9 @@
 					  "aicc_done", "pe_done", "chg_tout",
 					  "rechg", "chg_batov";
 			vac_ovp = <14000000>;		/* uV */
-			mivr = <4400000>;		/* uV */
+			mivr = <4600000>;		/* uV */
 			aicr = <500000>;		/* uA */
-			cv = <4350000>;			/* uV */
+			cv = <4450000>;			/* uV */
 			ichg = <1000000>;		/* uA */
 			ieoc = <200000>;		/* uA */
 			safe_tmr = <10>;		/* hour */
