@@ -1,0 +1,135 @@
+From fa5420d791558049a8181313b368a58dc23f17be Mon Sep 17 00:00:00 2001
+From: BlazeCore <blazecore@local>
+Date: Mon, 28 Dec 2026 13:30:38 +0000
+Subject: [PATCH] power: mediatek: charger: fix HVDCP2.0 vs PE+2.0/1.0 conflict
+ and NSDP reset
+
+Prevent PE+2.0 and PE+1.0 from resetting or sending current patterns while
+HVDCP2.0 or TC30 is connected, skip PE/HVDCP detection on non-DCP (NSDP)
+chargers, and stop mtk_hv_check_charger() from overriding AICR/ICHG when
+it is not actively probing.
+---
+ .../supply/mediatek/charger/mtk_hvdcp_tc30.c  | 10 +++---
+ .../supply/mediatek/charger/mtk_pe20_intf.c   |  9 +++--
+ .../mediatek/charger/mtk_switch_charging.c    | 34 +++++++++++--------
+ 3 files changed, 30 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c b/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c
+index 1459cc5..c38a58a 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c
++++ b/drivers/power/supply/mediatek/charger/mtk_hvdcp_tc30.c
+@@ -196,11 +196,6 @@ void mtk_hv_check_charger(struct charger_manager *info, struct mtk_hvdcp *h)
+ 	mutex_lock(&h->access_lock);
+ 	__pm_stay_awake(h->ws);
+ 
+-	if (!h->is_tc30) {
+-		charger_dev_set_input_current(info->chg1_dev, 1500000);
+-		charger_dev_set_charging_current(info->chg1_dev, 2000000);
+-	}
+-
+ 	if (h->is_cable_out_occur)
+ 		hv_plugout_reset(info, h);
+ 
+@@ -211,6 +206,11 @@ void mtk_hv_check_charger(struct charger_manager *info, struct mtk_hvdcp *h)
+ 	    soc >= info->data.ta_stop_battery_soc)
+ 		goto out;
+ 
++	if (!h->is_tc30) {
++		charger_dev_set_input_current(info->chg1_dev, 1500000);
++		charger_dev_set_charging_current(info->chg1_dev, 2000000);
++	}
++
+ 	h->is_cable_out_occur = false;
+ 	h->is_connect = false;
+ 
+diff --git a/drivers/power/supply/mediatek/charger/mtk_pe20_intf.c b/drivers/power/supply/mediatek/charger/mtk_pe20_intf.c
+index 1fca222..87dfb92 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_pe20_intf.c
++++ b/drivers/power/supply/mediatek/charger/mtk_pe20_intf.c
+@@ -32,7 +32,9 @@ static inline u32 pe20_get_ibat(void)
+ 
+ static bool cancel_pe20(struct charger_manager *pinfo)
+ {
+-	if (mtk_pdc_check_charger(pinfo) || mtk_is_TA_support_pd_pps(pinfo))
++	if (mtk_pdc_check_charger(pinfo) || mtk_is_TA_support_pd_pps(pinfo) ||
++	    mtk_hv_is_connect(&pinfo->hvdcp20) ||
++	    mtk_hv_is_connect(&pinfo->tc30))
+ 		return true;
+ 	return false;
+ }
+@@ -571,8 +573,9 @@ int mtk_pe20_start_algorithm(struct charger_manager *pinfo)
+ 		return ret;
+ 	}
+ 
+-	if (!pe20->is_enabled) {
+-		chr_info("%s: stop, PE+20 is disabled\n",
++	if (!pe20->is_enabled || mtk_hv_is_connect(&pinfo->hvdcp20) ||
++	    mtk_hv_is_connect(&pinfo->tc30)) {
++		chr_info("%s: stop, PE+20 is disabled or HV active\n",
+ 			__func__);
+ 		return ret;
+ 	}
+diff --git a/drivers/power/supply/mediatek/charger/mtk_switch_charging.c b/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
+index 73ddaac..1c6f8cd 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
++++ b/drivers/power/supply/mediatek/charger/mtk_switch_charging.c
+@@ -548,12 +548,11 @@ static void swchg_turn_on_charging(struct charger_manager *info)
+ 	} else {
+ 		mtk_hv_start_algorithm(info, &info->tc30);
+ 		if (!mtk_hv_is_connect(&info->tc30)) {
+-			mtk_pe20_start_algorithm(info);
+-			if (mtk_pe20_get_is_connect(info) == false) {
+-				mtk_pe_start_algorithm(info);
+-				if (!mtk_pe_get_is_connect(info))
+-					mtk_hv_start_algorithm(info,
+-							       &info->hvdcp20);
++			mtk_hv_start_algorithm(info, &info->hvdcp20);
++			if (!mtk_hv_is_connect(&info->hvdcp20)) {
++				mtk_pe20_start_algorithm(info);
++				if (mtk_pe20_get_is_connect(info) == false)
++					mtk_pe_start_algorithm(info);
+ 			}
+ 		}
+ 
+@@ -715,14 +714,17 @@ static int mtk_switch_chr_cc(struct charger_manager *info)
+ 		info->chg1_data.thermal_input_current_limit < 300)
+ 		return 0;
+ 
+-	if (!mtk_pe20_get_is_enable(info)) {
+-		mtk_pe20_set_is_enable(info, true);
+-		mtk_pe20_set_to_check_chr_type(info, true);
+-	}
++	if (!mtk_hv_is_connect(&info->hvdcp20) &&
++	    !mtk_hv_is_connect(&info->tc30)) {
++		if (!mtk_pe20_get_is_enable(info)) {
++			mtk_pe20_set_is_enable(info, true);
++			mtk_pe20_set_to_check_chr_type(info, true);
++		}
+ 
+-	if (!mtk_pe_get_is_enable(info)) {
+-		mtk_pe_set_is_enable(info, true);
+-		mtk_pe_set_to_check_chr_type(info, true);
++		if (!mtk_pe_get_is_enable(info)) {
++			mtk_pe_set_is_enable(info, true);
++			mtk_pe_set_to_check_chr_type(info, true);
++		}
+ 	}
+ 
+ 	mtk_hv_plug_again(info);
+@@ -811,9 +813,11 @@ static int mtk_switch_charging_run(struct charger_manager *info)
+ 		swchgalg->total_charging_time);
+ 
+ 	if (mtk_pdc_check_charger(info) == false &&
+-	    mtk_is_TA_support_pd_pps(info) == false) {
++	    mtk_is_TA_support_pd_pps(info) == false &&
++	    mt_get_charger_type() == STANDARD_CHARGER) {
+ 		mtk_hv_check_charger(info, &info->tc30);
+-		if (!mtk_hv_is_connect(&info->tc30)) {
++		if (!mtk_hv_is_connect(&info->tc30) &&
++		    !mtk_hv_is_connect(&info->hvdcp20)) {
+ 			mtk_pe20_check_charger(info);
+ 			if (mtk_pe20_get_is_connect(info) == false) {
+ 				mtk_pe_check_charger(info);
+-- 
+2.39.5
+
