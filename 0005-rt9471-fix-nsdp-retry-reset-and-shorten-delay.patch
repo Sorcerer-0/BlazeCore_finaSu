@@ -1,0 +1,48 @@
+From dbfd893ba36c29c820e769f1ca4b269f86682525 Mon Sep 17 00:00:00 2001
+From: BlazeCore <blazecore@local>
+Date: Mon, 28 Dec 2026 15:59:21 +0000
+Subject: [PATCH] power: mediatek: rt9471: reset NSDP retry counter on
+ detach/attach and shorten delay
+
+Unconditionally reset bc12_nsdp_retries when vbus_gd drops (even if
+chip->attach was already false during a retry) and on every fresh vbus_gd
+attach so a cancelled retry never leaks stale counts into the next plug-in.
+Shorten the settle delay from 500ms to 300ms so BC1.2 retries complete
+before the charger algorithm ramps AICR to 2000mA.
+---
+ drivers/power/supply/mediatek/charger/rt9471.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/mediatek/charger/rt9471.c b/drivers/power/supply/mediatek/charger/rt9471.c
+index d251340..10a8117 100644
+--- a/drivers/power/supply/mediatek/charger/rt9471.c
++++ b/drivers/power/supply/mediatek/charger/rt9471.c
+@@ -1277,7 +1277,7 @@ wait:
+ 		else
+ 			dev_info(chip->dev, "%s CDP free\n", __func__);
+ 		if (chip->bc12_nsdp_retries > 0) {
+-			msleep(500);
++			msleep(300);
+ 			if (!atomic_read(&chip->vbus_gd)) {
+ 				dev_info(chip->dev, "%s plug out\n", __func__);
+ 				goto relax_and_wait;
+@@ -1358,6 +1358,8 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
+ 	u8 port = RT9471_PORTSTAT_NOINFO;
+ 
+ 	attach = atomic_read(&chip->vbus_gd);
++	if (!attach)
++		chip->bc12_nsdp_retries = 0;
+ 	if (chip->attach == attach) {
+ 		dev_info(chip->dev, "%s attach(%d) is the same\n",
+ 				    __func__, attach);
+@@ -1598,6 +1600,7 @@ static int rt9471_vbus_gd_irq_handler(struct rt9471_chip *chip)
+ 	if (chip->dev_id != RT9470D_DEVID && chip->dev_id != RT9471D_DEVID)
+ 		goto out;
+ 	mutex_lock(&chip->bc12_lock);
++	chip->bc12_nsdp_retries = 0;
+ 	atomic_set(&chip->vbus_gd, true);
+ 	rt9471_bc12_preprocess(chip);
+ 	mutex_unlock(&chip->bc12_lock);
+-- 
+2.39.5
+
