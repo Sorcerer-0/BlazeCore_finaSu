@@ -515,8 +515,8 @@ int mtk_pe_start_algorithm(struct charger_manager *pinfo)
 
 	}
 
-	/* Increase TA voltage to 12V */
-	if (pinfo->data.ta_12v_support) {
+	/* Cap PE+1.0 at 9V (safety limit: <= 10V) */
+	if (0 && pinfo->data.ta_12v_support) {
 		ret = pe_increase_ta_vchr(pinfo, 12000000); /* uv */
 		if (ret < 0) {
 			chr_err("%s: failed, cannot increase to 12V\n",

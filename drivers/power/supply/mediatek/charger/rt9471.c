@@ -927,6 +927,16 @@ static int __rt9471_set_mivr(struct rt9471_chip *chip, u32 mivr)
 static int __rt9471_set_aicr(struct rt9471_chip *chip, u32 aicr)
 {
 	u8 regval = 0;
+	int vbus_mv = battery_get_vbus();
+
+	if (aicr > 3300000U)
+		aicr = 3300000U;
+	if (vbus_mv > 10000) {
+		u32 max_aicr = (33000000U / (u32)vbus_mv) * 1000U;
+
+		if (aicr > max_aicr)
+			aicr = max_aicr;
+	}
 
 	regval = rt9471_closest_reg(RT9471_AICR_MIN, RT9471_AICR_MAX,
 				    RT9471_AICR_STEP, aicr);
@@ -958,6 +968,9 @@ static int __rt9471_set_cv(struct rt9471_chip *chip, u32 cv)
 static int __rt9471_set_ichg(struct rt9471_chip *chip, u32 ichg)
 {
 	u8 regval = 0;
+
+	if (ichg > 3300000U)
+		ichg = 3300000U;
 
 	regval = rt9471_closest_reg(RT9471_ICHG_MIN, RT9471_ICHG_MAX,
 				    RT9471_ICHG_STEP, ichg);
