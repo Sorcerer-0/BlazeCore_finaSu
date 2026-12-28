@@ -816,14 +816,12 @@ static int mtk_switch_charging_run(struct charger_manager *info)
 	    mtk_is_TA_support_pd_pps(info) == false &&
 	    mt_get_charger_type() == STANDARD_CHARGER) {
 		mtk_hv_check_charger(info, &info->tc30);
-		if (!mtk_hv_is_connect(&info->tc30) &&
-		    !mtk_hv_is_connect(&info->hvdcp20)) {
-			mtk_pe20_check_charger(info);
-			if (mtk_pe20_get_is_connect(info) == false) {
-				mtk_pe_check_charger(info);
-				if (!mtk_pe_get_is_connect(info))
-					mtk_hv_check_charger(info,
-							     &info->hvdcp20);
+		if (!mtk_hv_is_connect(&info->tc30)) {
+			mtk_hv_check_charger(info, &info->hvdcp20);
+			if (!mtk_hv_is_connect(&info->hvdcp20)) {
+				mtk_pe20_check_charger(info);
+				if (mtk_pe20_get_is_connect(info) == false)
+					mtk_pe_check_charger(info);
 			}
 		}
 	}

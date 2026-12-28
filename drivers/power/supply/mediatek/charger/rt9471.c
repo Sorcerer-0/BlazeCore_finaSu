@@ -215,7 +215,7 @@ struct rt9471_chip {
 #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
 	atomic_t vbus_gd;
 	bool attach;
-	bool bc12_nsdp_retried;
+	int bc12_nsdp_retries;
 	enum rt9471_port_stat port;
 	enum charger_type chg_type;
 	struct power_supply *psy;
@@ -1276,6 +1276,13 @@ wait:
 			dev_notice(chip->dev, "%s CDP timeout\n", __func__);
 		else
 			dev_info(chip->dev, "%s CDP free\n", __func__);
+		if (chip->bc12_nsdp_retries > 0) {
+			msleep(500);
+			if (!atomic_read(&chip->vbus_gd)) {
+				dev_info(chip->dev, "%s plug out\n", __func__);
+				goto relax_and_wait;
+			}
+		}
 	}
 	rt9471_set_usbsw_state(chip, en ? RT9471_USBSW_CHG : RT9471_USBSW_USB);
 	ret = __rt9471_enable_bc12(chip, en);
@@ -1363,7 +1370,7 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 	dev_info(chip->dev, "%s attach = %d\n", __func__, attach);
 
 	if (!attach) {
-		chip->bc12_nsdp_retried = false;
+		chip->bc12_nsdp_retries = 0;
 		goto out;
 	}
 
@@ -1393,11 +1400,11 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 		chip->chg_type = APPLE_1_0A_CHARGER;
 		break;
 	case RT9471_PORTSTAT_NSDP:
-		if (!chip->bc12_nsdp_retried && atomic_read(&chip->vbus_gd)) {
-			chip->bc12_nsdp_retried = true;
+		if (chip->bc12_nsdp_retries < 3 && atomic_read(&chip->vbus_gd)) {
+			chip->bc12_nsdp_retries++;
 			chip->attach = false;
-			dev_info(chip->dev, "%s NSDP on first pass, retrying BC1.2\n",
-				 __func__);
+			dev_info(chip->dev, "%s NSDP retry %d/3, retrying BC1.2\n",
+				 __func__, chip->bc12_nsdp_retries);
 			rt9471_enable_bc12(chip, true);
 			return 0;
 		}
@@ -1408,6 +1415,8 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 		break;
 	}
 out:
+	if (chip->port != RT9471_PORTSTAT_NSDP)
+		chip->bc12_nsdp_retries = 0;
 	if (chip->chg_type != STANDARD_CHARGER)
 		rt9471_enable_bc12(chip, false);
 	if (inform_psy)
@@ -3171,7 +3180,7 @@ static int rt9471_probe(struct i2c_client *client,
 	if (chip->dev_id == RT9470D_DEVID || chip->dev_id == RT9471D_DEVID) {
 		atomic_set(&chip->vbus_gd, false);
 		chip->attach = false;
-		chip->bc12_nsdp_retried = false;
+		chip->bc12_nsdp_retries = 0;
 		chip->port = RT9471_PORTSTAT_NOINFO;
 		chip->chg_type = CHARGER_UNKNOWN;
 		chip->psy = NULL;
