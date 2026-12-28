@@ -1,0 +1,271 @@
+From d1d556873b53d841360164ced9abf3e226e796ce Mon Sep 17 00:00:00 2001
+From: BlazeCore <blazecore@local>
+Date: Mon, 28 Dec 2026 18:52:33 +0000
+Subject: [PATCH] power: mediatek: charger: enforce 33W / 10V / 3.3A safety
+ limits
+
+Apply consistent safety throttling across all active charging paths
+(rt9471, rt9759, PE+1.0, PE4.0/PPS, and USB PD):
+
+- rt9471: clamp AICR and ICHG to <= 3.3A and dynamically throttle AICR
+  to 33W / VBUS when VBUS exceeds 10V.
+- rt9759: lower IBUS OCP ceiling from 4.25A to 3.25A (<= 3.3A in 250mA
+  steps), IBUS OCP alarm to 3.2A, and VBUS OVP ceiling to 10.5V (even if
+  DT requests higher).
+- mtk_pe_intf: cap PE+1.0 at 9V (disable 12V step).
+- mtk_pe40: lower default pe40_max_vbus from 11V to 10V, clamp requested
+  voltage/current/wattage to 10V / 3.3A / 33W (scaling current down
+  instead of stopping charge).
+- mtk_pdc: clamp PD upper voltage bound to 10V and requested voltage,
+  current, and power to 10V / 3.3A / 33W.
+---
+ .../power/supply/mediatek/charger/mtk_pdc.c   | 38 ++++++++++++-------
+ .../power/supply/mediatek/charger/mtk_pe40.c  | 31 +++++++++++++--
+ .../supply/mediatek/charger/mtk_pe_intf.c     |  4 +-
+ .../power/supply/mediatek/charger/rt9471.c    | 13 +++++++
+ .../power/supply/mediatek/charger/rt9759.c    | 22 +++++++++--
+ 5 files changed, 86 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/power/supply/mediatek/charger/mtk_pdc.c b/drivers/power/supply/mediatek/charger/mtk_pdc.c
+index d4885fa..668728e 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_pdc.c
++++ b/drivers/power/supply/mediatek/charger/mtk_pdc.c
+@@ -173,7 +173,17 @@ int pdc_setup(int idx)
+ 	}
+ 
+ 	if (pd->pd_idx != idx || force_update) {
+-		if (pd->cap.max_mv[idx] > 5000)
++		int req_mv = pd->cap.max_mv[idx];
++		int req_ma = pd->cap.ma[idx];
++
++		if (req_mv > 10000)
++			req_mv = 10000;
++		if (req_ma > 3300)
++			req_ma = 3300;
++		if (req_mv > 0 && req_mv * req_ma > 33000000)
++			req_ma = 33000000 / req_mv;
++
++		if (req_mv > 5000)
+ 			enable_vbus_ovp(false);
+ 		else
+ 			enable_vbus_ovp(true);
+@@ -185,24 +195,21 @@ int pdc_setup(int idx)
+ 		charger_get_input_current(&oldmA);
+ 		oldmA = oldmA / 1000;
+ 
+-		if (oldmA > pd->cap.ma[idx])
+-			charger_set_input_current(pd->cap.ma[idx] * 1000);
++		if (oldmA > req_ma)
++			charger_set_input_current(req_ma * 1000);
+ 
+-		ret = adapter_set_cap(pd->cap.max_mv[idx], pd->cap.ma[idx]);
++		ret = adapter_set_cap(req_mv, req_ma);
+ 
+ 		if (ret == ADAPTER_OK) {
+-			if (oldmA < pd->cap.ma[idx])
+-				charger_set_input_current(pd->cap.ma[idx]
+-								* 1000);
++			if (oldmA < req_ma)
++				charger_set_input_current(req_ma * 1000);
+ 
+-			if ((pd->cap.max_mv[idx] - PD_VBUS_IR_DROP_THRESHOLD)
+-				> mivr)
+-				mivr = pd->cap.max_mv[idx] -
+-					PD_VBUS_IR_DROP_THRESHOLD;
++			if ((req_mv - PD_VBUS_IR_DROP_THRESHOLD) > mivr)
++				mivr = req_mv - PD_VBUS_IR_DROP_THRESHOLD;
+ 
+ 			pdc_set_mivr(mivr * 1000);
+ 		} else {
+-			if (oldmA > pd->cap.ma[idx])
++			if (oldmA > req_ma)
+ 				charger_set_input_current(oldmA * 1000);
+ 
+ 			pdc_set_mivr(oldmivr);
+@@ -438,7 +445,12 @@ int pdc_set_data(struct pdc_data data)
+ 	pd->data.battery_cv = data.battery_cv;
+ 	pd->data.min_charger_voltage = data.min_charger_voltage;
+ 	pd->data.pd_vbus_low_bound = data.pd_vbus_low_bound;
+-	pd->data.pd_vbus_upper_bound = data.pd_vbus_upper_bound;
++	pd->data.pd_vbus_upper_bound = (data.pd_vbus_upper_bound > 10000000) ?
++					10000000 : data.pd_vbus_upper_bound;
++	if (pd->data.input_current_limit > 3300000)
++		pd->data.input_current_limit = 3300000;
++	if (pd->data.charging_current_limit > 3300000)
++		pd->data.charging_current_limit = 3300000;
+ 	pd->data.ibus_err = data.ibus_err;
+ 	pd->data.vsys_watt = data.vsys_watt;
+ 
+diff --git a/drivers/power/supply/mediatek/charger/mtk_pe40.c b/drivers/power/supply/mediatek/charger/mtk_pe40.c
+index c55d4a7..1aa9a64 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_pe40.c
++++ b/drivers/power/supply/mediatek/charger/mtk_pe40.c
+@@ -33,6 +33,15 @@ int pe40_pd_1st_request(int adapter_mv, int adapter_ma, int ma)
+ 	int ret;
+ 	int mivr;
+ 
++	if (adapter_mv > 10000)
++		adapter_mv = 10000;
++	if (adapter_ma > 3300)
++		adapter_ma = 3300;
++	if (ma > 3300)
++		ma = 3300;
++	if (adapter_mv > 0 && adapter_mv * adapter_ma > 33000000)
++		adapter_ma = 33000000 / adapter_mv;
++
+ 	chr_err("pe40_pd_req:vbus:%d ibus:%d input_current:%d\n",
+ 		adapter_mv, adapter_ma, ma);
+ 
+@@ -68,6 +77,14 @@ int pe40_pd_request(int *adapter_vbus, int *adapter_ibus, int ma)
+ 
+ 	adapter_mv = *adapter_vbus;
+ 	adapter_ma = *adapter_ibus;
++	if (adapter_mv > 10000)
++		adapter_mv = 10000;
++	if (adapter_ma > 3300)
++		adapter_ma = 3300;
++	if (ma > 3300)
++		ma = 3300;
++	if (adapter_mv > 0 && adapter_mv * adapter_ma > 33000000)
++		adapter_ma = 33000000 / adapter_mv;
+ 
+ 	charger_get_mivr(&oldmivr);
+ 
+@@ -161,6 +178,8 @@ int pe40_get_setting_by_watt(int *voltage,
+ 	int vbus = 0, ibus = 0, ibus_setting = 0;
+ 	int idx = 0, ta_ibus = 0;
+ 
++	if (watt > 33000000)
++		watt = 33000000;
+ 	pe40_cap = &pe4->cap;
+ 	for (i = 0; i < pe40_cap->nr; i++) {
+ 		int max_ibus = 0;
+@@ -806,7 +825,7 @@ int pe40_init(void)
+ 		pe4->data.battery_cv = 4350000;
+ 
+ 		pe4->data.min_charger_voltage = 4600000;
+-		pe4->data.pe40_max_vbus = 11000;
++		pe4->data.pe40_max_vbus = 10000;
+ 		pe4->data.pe40_max_ibus = 3000;
+ 		pe4->data.ibus_err = 14;
+ 		pe4->data.high_temp_to_leave_pe40 = 46;
+@@ -843,8 +862,14 @@ int pe40_set_data(struct pe40_data data)
+ 	pe4->data.charging_current_limit = data.charging_current_limit;
+ 	pe4->data.battery_cv = data.battery_cv;
+ 	pe4->data.min_charger_voltage = data.min_charger_voltage;
+-	pe4->data.pe40_max_vbus = data.pe40_max_vbus;
+-	pe4->data.pe40_max_ibus = data.pe40_max_ibus;
++	pe4->data.pe40_max_vbus = (data.pe40_max_vbus > 10000) ?
++				  10000 : data.pe40_max_vbus;
++	pe4->data.pe40_max_ibus = (data.pe40_max_ibus > 3300) ?
++				  3300 : data.pe40_max_ibus;
++	if (pe4->data.input_current_limit > 3300000)
++		pe4->data.input_current_limit = 3300000;
++	if (pe4->data.charging_current_limit > 3300000)
++		pe4->data.charging_current_limit = 3300000;
+ 	pe4->data.ibus_err = data.ibus_err;
+ 	pe4->data.high_temp_to_enter_pe40 = data.high_temp_to_enter_pe40;
+ 	pe4->data.low_temp_to_enter_pe40 = data.low_temp_to_enter_pe40;
+diff --git a/drivers/power/supply/mediatek/charger/mtk_pe_intf.c b/drivers/power/supply/mediatek/charger/mtk_pe_intf.c
+index a56841a..d04156b 100644
+--- a/drivers/power/supply/mediatek/charger/mtk_pe_intf.c
++++ b/drivers/power/supply/mediatek/charger/mtk_pe_intf.c
+@@ -515,8 +515,8 @@ int mtk_pe_start_algorithm(struct charger_manager *pinfo)
+ 
+ 	}
+ 
+-	/* Increase TA voltage to 12V */
+-	if (pinfo->data.ta_12v_support) {
++	/* Cap PE+1.0 at 9V (safety limit: <= 10V) */
++	if (0 && pinfo->data.ta_12v_support) {
+ 		ret = pe_increase_ta_vchr(pinfo, 12000000); /* uv */
+ 		if (ret < 0) {
+ 			chr_err("%s: failed, cannot increase to 12V\n",
+diff --git a/drivers/power/supply/mediatek/charger/rt9471.c b/drivers/power/supply/mediatek/charger/rt9471.c
+index 33f92fe..2c531a7 100644
+--- a/drivers/power/supply/mediatek/charger/rt9471.c
++++ b/drivers/power/supply/mediatek/charger/rt9471.c
+@@ -927,6 +927,16 @@ static int __rt9471_set_mivr(struct rt9471_chip *chip, u32 mivr)
+ static int __rt9471_set_aicr(struct rt9471_chip *chip, u32 aicr)
+ {
+ 	u8 regval = 0;
++	int vbus_mv = battery_get_vbus();
++
++	if (aicr > 3300000U)
++		aicr = 3300000U;
++	if (vbus_mv > 10000) {
++		u32 max_aicr = (33000000U / (u32)vbus_mv) * 1000U;
++
++		if (aicr > max_aicr)
++			aicr = max_aicr;
++	}
+ 
+ 	regval = rt9471_closest_reg(RT9471_AICR_MIN, RT9471_AICR_MAX,
+ 				    RT9471_AICR_STEP, aicr);
+@@ -959,6 +969,9 @@ static int __rt9471_set_ichg(struct rt9471_chip *chip, u32 ichg)
+ {
+ 	u8 regval = 0;
+ 
++	if (ichg > 3300000U)
++		ichg = 3300000U;
++
+ 	regval = rt9471_closest_reg(RT9471_ICHG_MIN, RT9471_ICHG_MAX,
+ 				    RT9471_ICHG_STEP, ichg);
+ 
+diff --git a/drivers/power/supply/mediatek/charger/rt9759.c b/drivers/power/supply/mediatek/charger/rt9759.c
+index f7ab2b0..20ed94f 100644
+--- a/drivers/power/supply/mediatek/charger/rt9759.c
++++ b/drivers/power/supply/mediatek/charger/rt9759.c
+@@ -281,8 +281,8 @@ static const struct rt9759_desc rt9759_desc_defval = {
+ 	.ibatucp_alm = 2000000,
+ 	.vbusovp = 8900000,
+ 	.vbusovp_alm = 8800000,
+-	.ibusocp = 4250000,
+-	.ibusocp_alm = 4000000,
++	.ibusocp = 3250000,
++	.ibusocp_alm = 3200000,
+ 	.vacovp = 11000000,
+ 	.wdt = 500000,
+ 	.ibat_rsense = 0,	/* 2mohm */
+@@ -950,7 +950,11 @@ static int rt9759_get_adc_accuracy(struct charger_device *chg_dev,
+ static int rt9759_set_vbusovp(struct charger_device *chg_dev, u32 uV)
+ {
+ 	struct rt9759_chip *chip = charger_get_data(chg_dev);
+-	u8 reg = rt9759_vbusovp_toreg(uV);
++	u8 reg;
++
++	if (uV > 10500000U)
++		uV = 10500000U;
++	reg = rt9759_vbusovp_toreg(uV);
+ 
+ 	dev_info(chip->dev, "%s %d(0x%02X)\n", __func__, uV, reg);
+ 	return rt9759_i2c_update_bits(chip, RT9759_REG_VBUSOVP, reg,
+@@ -960,7 +964,11 @@ static int rt9759_set_vbusovp(struct charger_device *chg_dev, u32 uV)
+ static int rt9759_set_ibusocp(struct charger_device *chg_dev, u32 uA)
+ {
+ 	struct rt9759_chip *chip = charger_get_data(chg_dev);
+-	u8 reg = rt9759_ibusocp_toreg(uA);
++	u8 reg;
++
++	if (uA > 3250000U)
++		uA = 3250000U;
++	reg = rt9759_ibusocp_toreg(uA);
+ 
+ 	dev_info(chip->dev, "%s %d(0x%02X)\n", __func__, uA, reg);
+ 	return rt9759_i2c_update_bits(chip, RT9759_REG_IBUSOCUCP, reg,
+@@ -1728,6 +1736,12 @@ ignore_intr:
+ 			     ARRAY_SIZE(rt9759_dtprops_bool));
+ 	desc->ibat_rsense_half = of_property_read_bool(child_np,
+ 						       "ibat_rsense_half");
++	if (desc->vbusovp > 10500000U)
++		desc->vbusovp = 10500000U;
++	if (desc->ibusocp > 3250000U)
++		desc->ibusocp = 3250000U;
++	if (desc->ibusocp_alm > 3200000U)
++		desc->ibusocp_alm = 3200000U;
+ 	chip->desc = desc;
+ 	return 0;
+ }
+-- 
+2.39.5
+
