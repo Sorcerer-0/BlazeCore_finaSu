@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: BlazeCore Debug <noreply@example.com>
+Date: Mon, 28 Dec 2026 09:42:00 +0600
+Subject: [PATCH] extcon: mtk-usb: stop forcing DUAL_PROP_DR_DEVICE in usb_diag
+
+Commit d5ceb38 added a test workaround inside mtk_usb_diag_work() that
+unconditionally forces DUAL_PROP_DR_DEVICE whenever c_role != device,
+even when no USB cable is attached (attach == 0).
+
+On Infinix X6831 (MT6769H), this triggers mt_usb_role_sx_set(role=2) ->
+mailbox VBUS_VALID -> [MUSB] USB connect while idle. After the first
+charger unplug calls rt9471_set_usbsw_state(state=1) /
+Charger_Detect_Release(), MUSB stays armed and fires MUSB_INTR_RESET
+~136-150 ms before rt9471_vbus_gd_irq_handler switches D+/D- to the
+charger IC on subsequent replugs, degrading BC1.2 from DCP (15) to
+NSDP (12) and causing repeated USB connect/disconnect flapping.
+
+Remove the forced role switch while keeping the read-only [usb_diag]
+log for verification.
+
+Signed-off-by: BlazeCore Debug <noreply@example.com>
+---
+ drivers/misc/mediatek/extcon/extcon-mtk-usb.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/drivers/misc/mediatek/extcon/extcon-mtk-usb.c b/drivers/misc/mediatek/extcon/extcon-mtk-usb.c
+index 1111111..2222222 100644
+--- a/drivers/misc/mediatek/extcon/extcon-mtk-usb.c
++++ b/drivers/misc/mediatek/extcon/extcon-mtk-usb.c
+@@ -589,11 +589,6 @@ static void mtk_usb_diag_work(struct work_struct *w)
+ 	pr_info("[usb_diag] c_role=%d role_sw=%d usb_psy=%d tcpc=%d attach=%d pol=%d bypass_sink=%d\n",
+ 		g_extcon->c_role, !!g_extcon->role_sw, !!g_extcon->usb_psy,
+ 		!!g_extcon->tcpc_dev, attach, pol, g_extcon->bypss_typec_sink);
+-	if (g_extcon->c_role != DUAL_PROP_DR_DEVICE) {
+-		pr_info("[usb_diag] forcing DUAL_PROP_DR_DEVICE (was %d)\n",
+-			g_extcon->c_role);
+-		mtk_usb_extcon_set_role(g_extcon, DUAL_PROP_DR_DEVICE);
+-	}
+ 	if (g_extcon->extcon_wq)
+ 		queue_delayed_work(g_extcon->extcon_wq, &usb_diag_dwork,
+ 				   msecs_to_jiffies(15000));
+-- 
+2.43.0
