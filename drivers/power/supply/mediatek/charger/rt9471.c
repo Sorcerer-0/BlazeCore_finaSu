@@ -1277,7 +1277,7 @@ wait:
 		else
 			dev_info(chip->dev, "%s CDP free\n", __func__);
 		if (chip->bc12_nsdp_retries > 0) {
-			msleep(500);
+			msleep(300);
 			if (!atomic_read(&chip->vbus_gd)) {
 				dev_info(chip->dev, "%s plug out\n", __func__);
 				goto relax_and_wait;
@@ -1358,6 +1358,8 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 	u8 port = RT9471_PORTSTAT_NOINFO;
 
 	attach = atomic_read(&chip->vbus_gd);
+	if (!attach)
+		chip->bc12_nsdp_retries = 0;
 	if (chip->attach == attach) {
 		dev_info(chip->dev, "%s attach(%d) is the same\n",
 				    __func__, attach);
@@ -1598,6 +1600,7 @@ static int rt9471_vbus_gd_irq_handler(struct rt9471_chip *chip)
 	if (chip->dev_id != RT9470D_DEVID && chip->dev_id != RT9471D_DEVID)
 		goto out;
 	mutex_lock(&chip->bc12_lock);
+	chip->bc12_nsdp_retries = 0;
 	atomic_set(&chip->vbus_gd, true);
 	rt9471_bc12_preprocess(chip);
 	mutex_unlock(&chip->bc12_lock);
