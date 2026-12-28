@@ -111,6 +111,12 @@ static int dv2_is_rfc_adapter(struct tran_usb_switch_dev *tus)
 			tus_err("%s: sda8_gpio gpio request fail\n", __func__);
 			return ret;
 		}
+		ret = gpio_request(tus->scl8_gpio, "dcp_detect_scl");
+		if (ret < 0) {
+			tus_err("%s: scl8_gpio gpio request fail\n", __func__);
+			gpio_free(tus->sda8_gpio);
+			return ret;
+		}
 	}
 
 	if (tus->is_switch_built_in_ic) {
@@ -278,9 +284,9 @@ static int tran_usb_switch_parse_dt(struct tran_usb_switch_dev *tus)
 			 "tran_dv2_adaptor_gpio_init");
 
 		if (!tus->is_switch_built_in_ic) {
-			tus->sda8_gpio = of_get_named_gpio(tus->np,
+			tus->scl8_gpio = of_get_named_gpio(tus->np,
 							    "rfc,scl8_gpio", 0);
-			if (tus->sda8_gpio < 0) {
+			if (tus->scl8_gpio < 0) {
 				tus_err("%s: scl8_gpio get_named fail\n",
 					"dcp_detect_parse_dt");
 			} else {
@@ -294,9 +300,9 @@ static int tran_usb_switch_parse_dt(struct tran_usb_switch_dev *tus)
 					 "tran_dv2_adaptor_gpio_init");
 			}
 
-			tus->scl8_gpio = of_get_named_gpio(tus->np,
+			tus->sda8_gpio = of_get_named_gpio(tus->np,
 							    "rfc,sda8_gpio", 0);
-			if (tus->scl8_gpio < 0)
+			if (tus->sda8_gpio < 0)
 				tus_err("%s: sda8_gpio get_named fail\n",
 					"dcp_detect_parse_dt");
 
