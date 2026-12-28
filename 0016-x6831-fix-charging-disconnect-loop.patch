@@ -1,0 +1,115 @@
+From: BlazeCore Debug Assistant <debug@x6831.local>
+Date: Mon, 28 Dec 2026 09:20:00 +0600
+Subject: [PATCH] x6831: disable tran_usb_switch mux at probe, fix swapped GPIOs, align rt9471 DT
+
+Live logs from BlazeCore g8aaf45cc9305 (charge_r26_33w_) show:
+  1. Repeated 1.1s attach / 1.3s detach loop on 33W charger:
+     TCPC-TYPEC: [CC_Alert] 5/0 -> wait_ps=SNK_VSafe5V -> [CC_Alert] 15/15
+     (94 attach/detach cycles; only 26 reach rt9471 vbus_gd = 1).
+  2. Every BC1.2 detection that succeeds returns "12 NSDP" (type 3), never DCP,
+     and VChr drops from 5137 mV -> 4626 mV -> 4418 mV -> 4219 mV with 87x
+     rt9471_chg_mivr_irq_handler events before vbus_gd drops to 0 (~1.93s).
+  3. Commit 4fe2361 enabled tran_usb_switch (status = "okay") even though
+     support_ta omits "pca_ta_rfc" and CONFIG_RT_PROP_CHGALGO_RFC_TA is unset.
+     tran_usb_switch_parse_dt() immediately selects I2C8 pinctrl states on the
+     shared GPIO110/GPIO112 pins and swaps rfc,scl8_gpio / rfc,sda8_gpio, while
+     dv2_is_rfc_adapter() frees scl8_gpio without requesting it.
+  4. rt9471.dtsi uses mivr = 4400000 / cv = 4350000, whereas stock CY-X6831-V7520
+     /charger uses min_charger_voltage = 4600000 and battery_cv = 4450000.
+
+This patch:
+  - Disables the optional tran_usb_switch node in rt9759-fastcharge.dtsi so it
+    does not hijack GPIO110/GPIO112/GPIO151 during standard USB-PD/BC1.2 charging.
+  - Fixes the swapped rfc,scl8_gpio/rfc,sda8_gpio assignments and missing
+    gpio_request(tus->scl8_gpio, ...) in tran_usb_switch.c.
+  - Aligns rt9471.dtsi mivr (4600000 uV) and cv (4450000 uV) with stock DTB.
+  - Disables unused CONFIG_CHARGER_RFC_TA in x6831_defconfig (pca_ta_pps only).
+---
+ arch/arm64/boot/dts/mediatek/rt9471.dtsi            |  4 ++--
+ arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi |  2 +-
+ arch/arm64/configs/x6831_defconfig                  |  2 +-
+ drivers/power/supply/mediatek/charger/tran_usb_switch.c | 18 ++++++++++++------
+ 4 files changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/rt9471.dtsi b/arch/arm64/boot/dts/mediatek/rt9471.dtsi
+index 000000000000..111111111111 100644
+--- a/arch/arm64/boot/dts/mediatek/rt9471.dtsi
++++ b/arch/arm64/boot/dts/mediatek/rt9471.dtsi
+@@ -34,9 +34,9 @@
+ 					  "aicc_done", "pe_done", "chg_tout",
+ 					  "rechg", "chg_batov";
+ 			vac_ovp = <14000000>;		/* uV */
+-			mivr = <4400000>;		/* uV */
++			mivr = <4600000>;		/* uV */
+ 			aicr = <500000>;		/* uA */
+-			cv = <4350000>;			/* uV */
++			cv = <4450000>;			/* uV */
+ 			ichg = <1000000>;		/* uA */
+ 			ieoc = <200000>;		/* uA */
+ 			safe_tmr = <10>;		/* hour */
+diff --git a/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi b/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
+index 000000000000..111111111111 100644
+--- a/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
++++ b/arch/arm64/boot/dts/mediatek/rt9759-fastcharge.dtsi
+@@ -168,7 +168,7 @@
+ 	 */
+ 	tran_usb_switch: tran_usb_switch {
+ 		compatible = "tran,usb_switch";
+-		status = "okay"; /* pins now confirmed against real dtbo.img */
++		status = "disabled"; /* disable until pca_ta_rfc auth is implemented */
+ 		rfc,scl8_gpio = <&pio 110 0x0>;
+ 		rfc,sda8_gpio = <&pio 112 0x0>;
+ 		pinctrl-names = "default",
+diff --git a/arch/arm64/configs/x6831_defconfig b/arch/arm64/configs/x6831_defconfig
+index 000000000000..111111111111 100644
+--- a/arch/arm64/configs/x6831_defconfig
++++ b/arch/arm64/configs/x6831_defconfig
+@@ -2780,7 +2780,7 @@ CONFIG_RFC_TA=y
+ # CONFIG_CHARGER_RT9470D is not set
+ CONFIG_CHARGER_RT9759=y
+ CONFIG_RT_PROP_CHGALGO=y
+-CONFIG_CHARGER_RFC_TA=y
++# CONFIG_CHARGER_RFC_TA is not set
+ # CONFIG_RT_PROP_CHGALGO_RFC_TA is not set
+ # CONFIG_MTK_CHARGER_UNLIMITED is not set
+ # CONFIG_CHARGER_ETA6937 is not set
+diff --git a/drivers/power/supply/mediatek/charger/tran_usb_switch.c b/drivers/power/supply/mediatek/charger/tran_usb_switch.c
+index 000000000000..111111111111 100644
+--- a/drivers/power/supply/mediatek/charger/tran_usb_switch.c
++++ b/drivers/power/supply/mediatek/charger/tran_usb_switch.c
+@@ -1,7 +1,13 @@
+ 	if (!tus->is_switch_built_in_ic) {
+ 		ret = gpio_request(tus->sda8_gpio, "dcp_detect");
+ 		if (ret < 0) {
+ 			tus_err("%s: sda8_gpio gpio request fail\n", __func__);
+ 			return ret;
+ 		}
++		ret = gpio_request(tus->scl8_gpio, "dcp_detect_scl");
++		if (ret < 0) {
++			tus_err("%s: scl8_gpio gpio request fail\n", __func__);
++			gpio_free(tus->sda8_gpio);
++			return ret;
++		}
+ 	}
+@@ -1,7 +1,7 @@
+ 		if (!tus->is_switch_built_in_ic) {
+-			tus->sda8_gpio = of_get_named_gpio(tus->np,
+-							    "rfc,scl8_gpio", 0);
+-			if (tus->sda8_gpio < 0) {
++			tus->scl8_gpio = of_get_named_gpio(tus->np,
++							    "rfc,scl8_gpio", 0);
++			if (tus->scl8_gpio < 0) {
+ 				tus_err("%s: scl8_gpio get_named fail\n",
+ 					"dcp_detect_parse_dt");
+ 			} else {
+@@ -1,5 +1,5 @@
+-			tus->scl8_gpio = of_get_named_gpio(tus->np,
+-							    "rfc,sda8_gpio", 0);
+-			if (tus->scl8_gpio < 0)
++			tus->sda8_gpio = of_get_named_gpio(tus->np,
++							    "rfc,sda8_gpio", 0);
++			if (tus->sda8_gpio < 0)
+ 				tus_err("%s: sda8_gpio get_named fail\n",
+ 					"dcp_detect_parse_dt");
+-- 
+2.43.0
