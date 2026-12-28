@@ -557,7 +557,14 @@ void mt_usb_disconnect_v1(void)
 {
 	pr_info("%s  in mtk extcon\n", __func__);
 #ifdef CONFIG_TCPC_CLASS
-	/* disconnect by tcpc notifier */
+	/*
+	 * When mediatek,bypss-typec-sink is enabled, TCPC does not drive
+	 * DUAL_PROP_DR_DEVICE attach/detach transitions; tear down DEVICE role
+	 * here so c_role does not stay stuck after unplug.
+	 */
+	if (g_extcon && g_extcon->bypss_typec_sink &&
+	    g_extcon->c_role == DUAL_PROP_DR_DEVICE)
+		issue_connection_work(DUAL_PROP_DR_NONE);
 #else
 	issue_connection_work(DUAL_PROP_DR_NONE);
 #endif
