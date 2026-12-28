@@ -32,7 +32,9 @@ static inline u32 pe20_get_ibat(void)
 
 static bool cancel_pe20(struct charger_manager *pinfo)
 {
-	if (mtk_pdc_check_charger(pinfo) || mtk_is_TA_support_pd_pps(pinfo))
+	if (mtk_pdc_check_charger(pinfo) || mtk_is_TA_support_pd_pps(pinfo) ||
+	    mtk_hv_is_connect(&pinfo->hvdcp20) ||
+	    mtk_hv_is_connect(&pinfo->tc30))
 		return true;
 	return false;
 }
@@ -571,8 +573,9 @@ int mtk_pe20_start_algorithm(struct charger_manager *pinfo)
 		return ret;
 	}
 
-	if (!pe20->is_enabled) {
-		chr_info("%s: stop, PE+20 is disabled\n",
+	if (!pe20->is_enabled || mtk_hv_is_connect(&pinfo->hvdcp20) ||
+	    mtk_hv_is_connect(&pinfo->tc30)) {
+		chr_info("%s: stop, PE+20 is disabled or HV active\n",
 			__func__);
 		return ret;
 	}
