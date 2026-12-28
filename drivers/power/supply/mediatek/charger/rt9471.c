@@ -1277,7 +1277,7 @@ wait:
 		else
 			dev_info(chip->dev, "%s CDP free\n", __func__);
 		if (chip->bc12_nsdp_retries > 0) {
-			msleep(300);
+			msleep(100);
 			if (!atomic_read(&chip->vbus_gd)) {
 				dev_info(chip->dev, "%s plug out\n", __func__);
 				goto relax_and_wait;
@@ -1402,10 +1402,10 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 		chip->chg_type = APPLE_1_0A_CHARGER;
 		break;
 	case RT9471_PORTSTAT_NSDP:
-		if (chip->bc12_nsdp_retries < 3 && atomic_read(&chip->vbus_gd)) {
+		if (chip->bc12_nsdp_retries < 1 && atomic_read(&chip->vbus_gd)) {
 			chip->bc12_nsdp_retries++;
 			chip->attach = false;
-			dev_info(chip->dev, "%s NSDP retry %d/3, retrying BC1.2\n",
+			dev_info(chip->dev, "%s NSDP retry %d/1, retrying BC1.2\n",
 				 __func__, chip->bc12_nsdp_retries);
 			rt9471_enable_bc12(chip, true);
 			return 0;
