@@ -196,11 +196,6 @@ void mtk_hv_check_charger(struct charger_manager *info, struct mtk_hvdcp *h)
 	mutex_lock(&h->access_lock);
 	__pm_stay_awake(h->ws);
 
-	if (!h->is_tc30) {
-		charger_dev_set_input_current(info->chg1_dev, 1500000);
-		charger_dev_set_charging_current(info->chg1_dev, 2000000);
-	}
-
 	if (h->is_cable_out_occur)
 		hv_plugout_reset(info, h);
 
@@ -210,6 +205,11 @@ void mtk_hv_check_charger(struct charger_manager *info, struct mtk_hvdcp *h)
 	    soc < info->data.ta_start_battery_soc ||
 	    soc >= info->data.ta_stop_battery_soc)
 		goto out;
+
+	if (!h->is_tc30) {
+		charger_dev_set_input_current(info->chg1_dev, 1500000);
+		charger_dev_set_charging_current(info->chg1_dev, 2000000);
+	}
 
 	h->is_cable_out_occur = false;
 	h->is_connect = false;

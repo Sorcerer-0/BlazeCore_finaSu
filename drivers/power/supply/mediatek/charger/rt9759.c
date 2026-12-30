@@ -281,8 +281,8 @@ static const struct rt9759_desc rt9759_desc_defval = {
 	.ibatucp_alm = 2000000,
 	.vbusovp = 8900000,
 	.vbusovp_alm = 8800000,
-	.ibusocp = 4250000,
-	.ibusocp_alm = 4000000,
+	.ibusocp = 3250000,
+	.ibusocp_alm = 3200000,
 	.vacovp = 11000000,
 	.wdt = 500000,
 	.ibat_rsense = 0,	/* 2mohm */
@@ -950,7 +950,11 @@ static int rt9759_get_adc_accuracy(struct charger_device *chg_dev,
 static int rt9759_set_vbusovp(struct charger_device *chg_dev, u32 uV)
 {
 	struct rt9759_chip *chip = charger_get_data(chg_dev);
-	u8 reg = rt9759_vbusovp_toreg(uV);
+	u8 reg;
+
+	if (uV > 10500000U)
+		uV = 10500000U;
+	reg = rt9759_vbusovp_toreg(uV);
 
 	dev_info(chip->dev, "%s %d(0x%02X)\n", __func__, uV, reg);
 	return rt9759_i2c_update_bits(chip, RT9759_REG_VBUSOVP, reg,
@@ -960,7 +964,11 @@ static int rt9759_set_vbusovp(struct charger_device *chg_dev, u32 uV)
 static int rt9759_set_ibusocp(struct charger_device *chg_dev, u32 uA)
 {
 	struct rt9759_chip *chip = charger_get_data(chg_dev);
-	u8 reg = rt9759_ibusocp_toreg(uA);
+	u8 reg;
+
+	if (uA > 3250000U)
+		uA = 3250000U;
+	reg = rt9759_ibusocp_toreg(uA);
 
 	dev_info(chip->dev, "%s %d(0x%02X)\n", __func__, uA, reg);
 	return rt9759_i2c_update_bits(chip, RT9759_REG_IBUSOCUCP, reg,
@@ -1728,6 +1736,12 @@ ignore_intr:
 			     ARRAY_SIZE(rt9759_dtprops_bool));
 	desc->ibat_rsense_half = of_property_read_bool(child_np,
 						       "ibat_rsense_half");
+	if (desc->vbusovp > 10500000U)
+		desc->vbusovp = 10500000U;
+	if (desc->ibusocp > 3250000U)
+		desc->ibusocp = 3250000U;
+	if (desc->ibusocp_alm > 3200000U)
+		desc->ibusocp_alm = 3200000U;
 	chip->desc = desc;
 	return 0;
 }

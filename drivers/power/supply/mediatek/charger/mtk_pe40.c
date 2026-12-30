@@ -33,6 +33,15 @@ int pe40_pd_1st_request(int adapter_mv, int adapter_ma, int ma)
 	int ret;
 	int mivr;
 
+	if (adapter_mv > 10000)
+		adapter_mv = 10000;
+	if (adapter_ma > 3300)
+		adapter_ma = 3300;
+	if (ma > 3300)
+		ma = 3300;
+	if (adapter_mv > 0 && adapter_mv * adapter_ma > 33000000)
+		adapter_ma = 33000000 / adapter_mv;
+
 	chr_err("pe40_pd_req:vbus:%d ibus:%d input_current:%d\n",
 		adapter_mv, adapter_ma, ma);
 
@@ -68,6 +77,14 @@ int pe40_pd_request(int *adapter_vbus, int *adapter_ibus, int ma)
 
 	adapter_mv = *adapter_vbus;
 	adapter_ma = *adapter_ibus;
+	if (adapter_mv > 10000)
+		adapter_mv = 10000;
+	if (adapter_ma > 3300)
+		adapter_ma = 3300;
+	if (ma > 3300)
+		ma = 3300;
+	if (adapter_mv > 0 && adapter_mv * adapter_ma > 33000000)
+		adapter_ma = 33000000 / adapter_mv;
 
 	charger_get_mivr(&oldmivr);
 
@@ -161,6 +178,8 @@ int pe40_get_setting_by_watt(int *voltage,
 	int vbus = 0, ibus = 0, ibus_setting = 0;
 	int idx = 0, ta_ibus = 0;
 
+	if (watt > 33000000)
+		watt = 33000000;
 	pe40_cap = &pe4->cap;
 	for (i = 0; i < pe40_cap->nr; i++) {
 		int max_ibus = 0;
@@ -806,7 +825,7 @@ int pe40_init(void)
 		pe4->data.battery_cv = 4350000;
 
 		pe4->data.min_charger_voltage = 4600000;
-		pe4->data.pe40_max_vbus = 11000;
+		pe4->data.pe40_max_vbus = 10000;
 		pe4->data.pe40_max_ibus = 3000;
 		pe4->data.ibus_err = 14;
 		pe4->data.high_temp_to_leave_pe40 = 46;
@@ -843,8 +862,14 @@ int pe40_set_data(struct pe40_data data)
 	pe4->data.charging_current_limit = data.charging_current_limit;
 	pe4->data.battery_cv = data.battery_cv;
 	pe4->data.min_charger_voltage = data.min_charger_voltage;
-	pe4->data.pe40_max_vbus = data.pe40_max_vbus;
-	pe4->data.pe40_max_ibus = data.pe40_max_ibus;
+	pe4->data.pe40_max_vbus = (data.pe40_max_vbus > 10000) ?
+				  10000 : data.pe40_max_vbus;
+	pe4->data.pe40_max_ibus = (data.pe40_max_ibus > 3300) ?
+				  3300 : data.pe40_max_ibus;
+	if (pe4->data.input_current_limit > 3300000)
+		pe4->data.input_current_limit = 3300000;
+	if (pe4->data.charging_current_limit > 3300000)
+		pe4->data.charging_current_limit = 3300000;
 	pe4->data.ibus_err = data.ibus_err;
 	pe4->data.high_temp_to_enter_pe40 = data.high_temp_to_enter_pe40;
 	pe4->data.low_temp_to_enter_pe40 = data.low_temp_to_enter_pe40;

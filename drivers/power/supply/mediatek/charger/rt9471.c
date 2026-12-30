@@ -215,10 +215,14 @@ struct rt9471_chip {
 #ifdef CONFIG_MTK_EXTERNAL_CHARGER_TYPE_DETECT
 	atomic_t vbus_gd;
 	bool attach;
+	int bc12_nsdp_retries;
+	int bc12_nsdp_recheck_cnt;
+	bool bc12_recheck_active;
 	enum rt9471_port_stat port;
 	enum charger_type chg_type;
 	struct power_supply *psy;
 	struct delayed_work psy_dwork;
+	struct delayed_work bc12_recheck_dwork;
 	atomic_t bc12_en;
 	wait_queue_head_t bc12_en_req;
 	struct wakeup_source *bc12_en_ws;
@@ -923,6 +927,16 @@ static int __rt9471_set_mivr(struct rt9471_chip *chip, u32 mivr)
 static int __rt9471_set_aicr(struct rt9471_chip *chip, u32 aicr)
 {
 	u8 regval = 0;
+	int vbus_mv = battery_get_vbus();
+
+	if (aicr > 3300000U)
+		aicr = 3300000U;
+	if (vbus_mv > 10000) {
+		u32 max_aicr = (33000000U / (u32)vbus_mv) * 1000U;
+
+		if (aicr > max_aicr)
+			aicr = max_aicr;
+	}
 
 	regval = rt9471_closest_reg(RT9471_AICR_MIN, RT9471_AICR_MAX,
 				    RT9471_AICR_STEP, aicr);
@@ -954,6 +968,9 @@ static int __rt9471_set_cv(struct rt9471_chip *chip, u32 cv)
 static int __rt9471_set_ichg(struct rt9471_chip *chip, u32 ichg)
 {
 	u8 regval = 0;
+
+	if (ichg > 3300000U)
+		ichg = 3300000U;
 
 	regval = rt9471_closest_reg(RT9471_ICHG_MIN, RT9471_ICHG_MAX,
 				    RT9471_ICHG_STEP, ichg);
@@ -1275,6 +1292,13 @@ wait:
 			dev_notice(chip->dev, "%s CDP timeout\n", __func__);
 		else
 			dev_info(chip->dev, "%s CDP free\n", __func__);
+		if (chip->bc12_nsdp_retries > 0) {
+			msleep(50);
+			if (!atomic_read(&chip->vbus_gd)) {
+				dev_info(chip->dev, "%s plug out\n", __func__);
+				goto relax_and_wait;
+			}
+		}
 	}
 	rt9471_set_usbsw_state(chip, en ? RT9471_USBSW_CHG : RT9471_USBSW_USB);
 	ret = __rt9471_enable_bc12(chip, en);
@@ -1343,6 +1367,26 @@ static void rt9471_inform_psy_dwork_handler(struct work_struct *work)
 		dev_notice(chip->dev, "%s psy type fail(%d)\n", __func__, ret);
 }
 
+static void rt9471_bc12_recheck_dwork_handler(struct work_struct *work)
+{
+	struct rt9471_chip *chip = container_of(work, struct rt9471_chip,
+						bc12_recheck_dwork.work);
+
+	mutex_lock(&chip->bc12_lock);
+	if (!atomic_read(&chip->vbus_gd) || !chip->attach ||
+	    chip->port != RT9471_PORTSTAT_NSDP ||
+	    chip->bc12_nsdp_recheck_cnt >= 2) {
+		mutex_unlock(&chip->bc12_lock);
+		return;
+	}
+	chip->bc12_nsdp_recheck_cnt++;
+	chip->bc12_recheck_active = true;
+	dev_info(chip->dev, "%s NSDP post-attach recheck %d/2\n",
+		 __func__, chip->bc12_nsdp_recheck_cnt);
+	rt9471_enable_bc12(chip, true);
+	mutex_unlock(&chip->bc12_lock);
+}
+
 static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 {
 	int ret = 0;
@@ -1350,7 +1394,45 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 	u8 port = RT9471_PORTSTAT_NOINFO;
 
 	attach = atomic_read(&chip->vbus_gd);
+	if (!attach) {
+		chip->bc12_nsdp_retries = 0;
+		chip->bc12_nsdp_recheck_cnt = 0;
+		chip->bc12_recheck_active = false;
+		cancel_delayed_work(&chip->bc12_recheck_dwork);
+	}
 	if (chip->attach == attach) {
+		if (attach && chip->bc12_recheck_active) {
+			u8 new_port = RT9471_PORTSTAT_NOINFO;
+
+			chip->bc12_recheck_active = false;
+			ret = rt9471_i2c_read_byte(chip, RT9471_REG_STATUS,
+						    &port);
+			if (ret >= 0)
+				new_port = (port & RT9471_PORTSTAT_MASK) >>
+					   RT9471_PORTSTAT_SHIFT;
+			if (new_port == RT9471_PORTSTAT_DCP ||
+			    new_port == RT9471_PORTSTAT_SAMSUNG_10W ||
+			    new_port == RT9471_PORTSTAT_APPLE_12W) {
+				chip->port = new_port;
+				chip->chg_type = STANDARD_CHARGER;
+				dev_info(chip->dev,
+					 "%s NSDP recheck upgraded to DCP (%d)\n",
+					 __func__, new_port);
+				schedule_delayed_work(&chip->psy_dwork, 0);
+				return 0;
+			}
+			dev_info(chip->dev,
+				 "%s NSDP recheck %d/2 got port %d\n",
+				 __func__, chip->bc12_nsdp_recheck_cnt,
+				 new_port);
+			rt9471_enable_bc12(chip, false);
+			if (new_port == RT9471_PORTSTAT_NSDP &&
+			    chip->bc12_nsdp_recheck_cnt < 2 &&
+			    atomic_read(&chip->vbus_gd))
+				schedule_delayed_work(&chip->bc12_recheck_dwork,
+						      msecs_to_jiffies(5000));
+			return 0;
+		}
 		dev_info(chip->dev, "%s attach(%d) is the same\n",
 				    __func__, attach);
 		inform_psy = !attach;
@@ -1361,8 +1443,10 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 	chip->chg_type = CHARGER_UNKNOWN;
 	dev_info(chip->dev, "%s attach = %d\n", __func__, attach);
 
-	if (!attach)
+	if (!attach) {
+		chip->bc12_nsdp_retries = 0;
 		goto out;
+	}
 
 	ret = rt9471_i2c_read_byte(chip, RT9471_REG_STATUS, &port);
 	if (ret >= 0)
@@ -1390,11 +1474,30 @@ static int rt9471_bc12_postprocess(struct rt9471_chip *chip)
 		chip->chg_type = APPLE_1_0A_CHARGER;
 		break;
 	case RT9471_PORTSTAT_NSDP:
+		if (chip->bc12_nsdp_retries < 2 && atomic_read(&chip->vbus_gd)) {
+			chip->bc12_nsdp_retries++;
+			chip->attach = false;
+			dev_info(chip->dev, "%s NSDP retry %d/2, retrying BC1.2\n",
+				 __func__, chip->bc12_nsdp_retries);
+			rt9471_enable_bc12(chip, true);
+			return 0;
+		}
+		chip->chg_type = NONSTANDARD_CHARGER;
+		break;
 	default:
 		chip->chg_type = NONSTANDARD_CHARGER;
 		break;
 	}
 out:
+	if (chip->port != RT9471_PORTSTAT_NSDP) {
+		chip->bc12_nsdp_retries = 0;
+		chip->bc12_nsdp_recheck_cnt = 0;
+		chip->bc12_recheck_active = false;
+		cancel_delayed_work(&chip->bc12_recheck_dwork);
+	} else if (chip->attach && chip->bc12_nsdp_recheck_cnt == 0) {
+		schedule_delayed_work(&chip->bc12_recheck_dwork,
+				      msecs_to_jiffies(3000));
+	}
 	if (chip->chg_type != STANDARD_CHARGER)
 		rt9471_enable_bc12(chip, false);
 	if (inform_psy)
@@ -1576,6 +1679,10 @@ static int rt9471_vbus_gd_irq_handler(struct rt9471_chip *chip)
 	if (chip->dev_id != RT9470D_DEVID && chip->dev_id != RT9471D_DEVID)
 		goto out;
 	mutex_lock(&chip->bc12_lock);
+	chip->bc12_nsdp_retries = 0;
+	chip->bc12_nsdp_recheck_cnt = 0;
+	chip->bc12_recheck_active = false;
+	cancel_delayed_work(&chip->bc12_recheck_dwork);
 	atomic_set(&chip->vbus_gd, true);
 	rt9471_bc12_preprocess(chip);
 	mutex_unlock(&chip->bc12_lock);
@@ -3158,11 +3265,16 @@ static int rt9471_probe(struct i2c_client *client,
 	if (chip->dev_id == RT9470D_DEVID || chip->dev_id == RT9471D_DEVID) {
 		atomic_set(&chip->vbus_gd, false);
 		chip->attach = false;
+		chip->bc12_nsdp_retries = 0;
+		chip->bc12_nsdp_recheck_cnt = 0;
+		chip->bc12_recheck_active = false;
 		chip->port = RT9471_PORTSTAT_NOINFO;
 		chip->chg_type = CHARGER_UNKNOWN;
 		chip->psy = NULL;
 		INIT_DELAYED_WORK(&chip->psy_dwork,
 				  rt9471_inform_psy_dwork_handler);
+		INIT_DELAYED_WORK(&chip->bc12_recheck_dwork,
+				  rt9471_bc12_recheck_dwork_handler);
 		atomic_set(&chip->bc12_en, -1);
 		init_waitqueue_head(&chip->bc12_en_req);
 		chip->bc12_en_ws =
@@ -3237,6 +3349,7 @@ err_register_chg_dev:
 	if (chip->dev_id == RT9470D_DEVID || chip->dev_id == RT9471D_DEVID) {
 		kthread_stop(chip->bc12_en_kthread);
 		wakeup_source_unregister(chip->bc12_en_ws);
+		cancel_delayed_work_sync(&chip->bc12_recheck_dwork);
 		cancel_delayed_work_sync(&chip->psy_dwork);
 		if (chip->psy)
 			power_supply_put(chip->psy);
@@ -3275,6 +3388,7 @@ static int rt9471_remove(struct i2c_client *client)
 	if (chip->dev_id == RT9470D_DEVID || chip->dev_id == RT9471D_DEVID) {
 		kthread_stop(chip->bc12_en_kthread);
 		wakeup_source_unregister(chip->bc12_en_ws);
+		cancel_delayed_work_sync(&chip->bc12_recheck_dwork);
 		cancel_delayed_work_sync(&chip->psy_dwork);
 		if (chip->psy)
 			power_supply_put(chip->psy);

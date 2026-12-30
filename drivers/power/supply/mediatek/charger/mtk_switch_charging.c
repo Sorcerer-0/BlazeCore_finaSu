@@ -548,12 +548,11 @@ static void swchg_turn_on_charging(struct charger_manager *info)
 	} else {
 		mtk_hv_start_algorithm(info, &info->tc30);
 		if (!mtk_hv_is_connect(&info->tc30)) {
-			mtk_pe20_start_algorithm(info);
-			if (mtk_pe20_get_is_connect(info) == false) {
-				mtk_pe_start_algorithm(info);
-				if (!mtk_pe_get_is_connect(info))
-					mtk_hv_start_algorithm(info,
-							       &info->hvdcp20);
+			mtk_hv_start_algorithm(info, &info->hvdcp20);
+			if (!mtk_hv_is_connect(&info->hvdcp20)) {
+				mtk_pe20_start_algorithm(info);
+				if (mtk_pe20_get_is_connect(info) == false)
+					mtk_pe_start_algorithm(info);
 			}
 		}
 
@@ -715,14 +714,17 @@ static int mtk_switch_chr_cc(struct charger_manager *info)
 		info->chg1_data.thermal_input_current_limit < 300)
 		return 0;
 
-	if (!mtk_pe20_get_is_enable(info)) {
-		mtk_pe20_set_is_enable(info, true);
-		mtk_pe20_set_to_check_chr_type(info, true);
-	}
+	if (!mtk_hv_is_connect(&info->hvdcp20) &&
+	    !mtk_hv_is_connect(&info->tc30)) {
+		if (!mtk_pe20_get_is_enable(info)) {
+			mtk_pe20_set_is_enable(info, true);
+			mtk_pe20_set_to_check_chr_type(info, true);
+		}
 
-	if (!mtk_pe_get_is_enable(info)) {
-		mtk_pe_set_is_enable(info, true);
-		mtk_pe_set_to_check_chr_type(info, true);
+		if (!mtk_pe_get_is_enable(info)) {
+			mtk_pe_set_is_enable(info, true);
+			mtk_pe_set_to_check_chr_type(info, true);
+		}
 	}
 
 	mtk_hv_plug_again(info);
@@ -811,15 +813,15 @@ static int mtk_switch_charging_run(struct charger_manager *info)
 		swchgalg->total_charging_time);
 
 	if (mtk_pdc_check_charger(info) == false &&
-	    mtk_is_TA_support_pd_pps(info) == false) {
+	    mtk_is_TA_support_pd_pps(info) == false &&
+	    mt_get_charger_type() == STANDARD_CHARGER) {
 		mtk_hv_check_charger(info, &info->tc30);
 		if (!mtk_hv_is_connect(&info->tc30)) {
-			mtk_pe20_check_charger(info);
-			if (mtk_pe20_get_is_connect(info) == false) {
-				mtk_pe_check_charger(info);
-				if (!mtk_pe_get_is_connect(info))
-					mtk_hv_check_charger(info,
-							     &info->hvdcp20);
+			mtk_hv_check_charger(info, &info->hvdcp20);
+			if (!mtk_hv_is_connect(&info->hvdcp20)) {
+				mtk_pe20_check_charger(info);
+				if (mtk_pe20_get_is_connect(info) == false)
+					mtk_pe_check_charger(info);
 			}
 		}
 	}

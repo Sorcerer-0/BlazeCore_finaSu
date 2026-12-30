@@ -173,7 +173,17 @@ int pdc_setup(int idx)
 	}
 
 	if (pd->pd_idx != idx || force_update) {
-		if (pd->cap.max_mv[idx] > 5000)
+		int req_mv = pd->cap.max_mv[idx];
+		int req_ma = pd->cap.ma[idx];
+
+		if (req_mv > 10000)
+			req_mv = 10000;
+		if (req_ma > 3300)
+			req_ma = 3300;
+		if (req_mv > 0 && req_mv * req_ma > 33000000)
+			req_ma = 33000000 / req_mv;
+
+		if (req_mv > 5000)
 			enable_vbus_ovp(false);
 		else
 			enable_vbus_ovp(true);
@@ -185,24 +195,21 @@ int pdc_setup(int idx)
 		charger_get_input_current(&oldmA);
 		oldmA = oldmA / 1000;
 
-		if (oldmA > pd->cap.ma[idx])
-			charger_set_input_current(pd->cap.ma[idx] * 1000);
+		if (oldmA > req_ma)
+			charger_set_input_current(req_ma * 1000);
 
-		ret = adapter_set_cap(pd->cap.max_mv[idx], pd->cap.ma[idx]);
+		ret = adapter_set_cap(req_mv, req_ma);
 
 		if (ret == ADAPTER_OK) {
-			if (oldmA < pd->cap.ma[idx])
-				charger_set_input_current(pd->cap.ma[idx]
-								* 1000);
+			if (oldmA < req_ma)
+				charger_set_input_current(req_ma * 1000);
 
-			if ((pd->cap.max_mv[idx] - PD_VBUS_IR_DROP_THRESHOLD)
-				> mivr)
-				mivr = pd->cap.max_mv[idx] -
-					PD_VBUS_IR_DROP_THRESHOLD;
+			if ((req_mv - PD_VBUS_IR_DROP_THRESHOLD) > mivr)
+				mivr = req_mv - PD_VBUS_IR_DROP_THRESHOLD;
 
 			pdc_set_mivr(mivr * 1000);
 		} else {
-			if (oldmA > pd->cap.ma[idx])
+			if (oldmA > req_ma)
 				charger_set_input_current(oldmA * 1000);
 
 			pdc_set_mivr(oldmivr);
@@ -438,7 +445,12 @@ int pdc_set_data(struct pdc_data data)
 	pd->data.battery_cv = data.battery_cv;
 	pd->data.min_charger_voltage = data.min_charger_voltage;
 	pd->data.pd_vbus_low_bound = data.pd_vbus_low_bound;
-	pd->data.pd_vbus_upper_bound = data.pd_vbus_upper_bound;
+	pd->data.pd_vbus_upper_bound = (data.pd_vbus_upper_bound > 10000000) ?
+					10000000 : data.pd_vbus_upper_bound;
+	if (pd->data.input_current_limit > 3300000)
+		pd->data.input_current_limit = 3300000;
+	if (pd->data.charging_current_limit > 3300000)
+		pd->data.charging_current_limit = 3300000;
 	pd->data.ibus_err = data.ibus_err;
 	pd->data.vsys_watt = data.vsys_watt;
 
