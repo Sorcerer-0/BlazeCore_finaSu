@@ -1,7 +1,7 @@
 name: join
 on:
   push:
-    paths: ['bb.part*']
+    paths: ['bb.part*', '.github/workflows/join.yml']
 permissions:
   contents: write
 jobs:
@@ -13,7 +13,7 @@ jobs:
           cat bb.part00 bb.part01 > .github/boot_base.img.gz
           gzip -t .github/boot_base.img.gz
           git rm -q bb.part00 bb.part01
-          git add .github/boot_base.img.gz
+          git add -f .github/boot_base.img.gz
           git config user.name github-actions
           git config user.email github-actions@github.com
           git commit -m "boot_base: replace with OrangeFox R12 image"
