@@ -1,0 +1,88 @@
+From 04b3e8e29b3d4fb9f168cc53ada3cd9e3102fd79 Mon Sep 17 00:00:00 2001
+From: BlazeCore <blazecore@local>
+Date: Wed, 30 Dec 2026 15:31:05 +0000
+Subject: [PATCH] iio: adc: mt635x-auxadc: silence noisy runtime info logs
+
+Demote high-frequency runtime dev_info/pr_info logs in mt635x-auxadc
+(notably mt635x_auxadc_read_raw, which produced >50% of recent dmesg
+lines) and impedance calibration helpers to dev_dbg/pr_debug.
+Keep AUXADC_DEBUG functional hooks, probe message, and reset logs intact.
+---
+ drivers/iio/adc/mt635x-auxadc.c | 20 ++++++++++----------
+ 1 file changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/iio/adc/mt635x-auxadc.c b/drivers/iio/adc/mt635x-auxadc.c
+index ba79a62..8b0706a 100644
+--- a/drivers/iio/adc/mt635x-auxadc.c
++++ b/drivers/iio/adc/mt635x-auxadc.c
+@@ -737,16 +737,16 @@ static int auxadc_get_rac(struct mt635x_auxadc_device *adc_dev)
+ 				ret = rac * 1;
+ 			if (ret < 50) {
+ 				ret = -1;
+-				pr_info("bypass due to Rac < 50mOhm\n");
++				pr_debug("bypass due to Rac < 50mOhm\n");
+ 			}
+ 		} else {
+ 			ret = -1;
+-			pr_info("bypass due to c_diff < 70mA\n");
++			pr_debug("bypass due to c_diff < 70mA\n");
+ 		}
+-		pr_info("v1=%d,v2=%d,c1=%d,c2=%d,v_diff=%d,c_diff=%d\n",
++		pr_debug("v1=%d,v2=%d,c1=%d,c2=%d,v_diff=%d,c_diff=%d\n",
+ 			vbat_1, vbat_2, ibat_1, ibat_2,
+ 			(vbat_1 - vbat_2), (ibat_2 - ibat_1));
+-		pr_info("rac=%d,ret=%d,retry=%d\n",
++		pr_debug("rac=%d,ret=%d,retry=%d\n",
+ 			rac, ret, retry_count);
+ 
+ 		if (++retry_count >= 3)
+@@ -878,7 +878,7 @@ static int mt635x_auxadc_read_raw(struct iio_dev *indio_dev,
+ 	if (chan->channel == AUXADC_IMP)
+ 		ret = IIO_VAL_INT_MULTIPLE;
+ 	if (__ratelimit(&ratelimit)) {
+-		dev_info(adc_dev->dev,
++		dev_dbg(adc_dev->dev,
+ 			"name:%s, channel=%d, adc_out=0x%x, adc_result=%d\n",
+ 			auxadc_chan->ch_name, auxadc_chan->ch_num,
+ 			auxadc_out, *val);
+@@ -945,7 +945,7 @@ int auxadc_priv_read_channel(struct mt635x_auxadc_device *adc_dev,
+ 
+ 	ret = get_auxadc_out(adc_dev, auxadc_chan, &val);
+ 	if (ret < 0)
+-		pr_info("%s ret=%d\n", __func__, ret);
++		pr_debug("%s ret=%d\n", __func__, ret);
+ 	val = val * auxadc_chan->r_ratio[0] * VOLT_FULL;
+ 	val = (val / auxadc_chan->r_ratio[1]) >> auxadc_chan->res;
+ 
+@@ -1068,16 +1068,16 @@ static int auxadc_cali_imix_r(struct mt635x_auxadc_device *dev)
+ 		adc_dev = dev;
+ 		return 0;
+ 	} else if (!adc_dev) {
+-		pr_info("%s NULL adc_dev, skip\n",
++		pr_debug("%s NULL adc_dev, skip\n",
+ 			__func__);
+ 		return -EINVAL;
+ 	} else if (!get_mtk_gauge_psy()) {
+-		pr_info("%s gauge disabled, skip\n",
++		pr_debug("%s gauge disabled, skip\n",
+ 			__func__);
+ 		return -ENODEV;
+ 	} else if (cur_uisoc < 0 ||
+ 		   cur_uisoc == pre_uisoc) {
+-		pr_info("%s pre_SOC=%d SOC=%d, skip\n",
++		pr_debug("%s pre_SOC=%d SOC=%d, skip\n",
+ 			__func__, pre_uisoc, cur_uisoc);
+ 		return 0;
+ 	}
+@@ -1089,7 +1089,7 @@ static int auxadc_cali_imix_r(struct mt635x_auxadc_device *dev)
+ 			return -EIO;
+ 	}
+ 	imix_r_avg = imix_r_avg / IMIX_R_CALI_CNT;
+-	pr_info("[%s] %d,%d,ravg:%d\n",
++	pr_debug("[%s] %d,%d,ravg:%d\n",
+ 		__func__, rac_val[0], rac_val[1], imix_r_avg);
+ 
+ 	if (imix_r_avg > IMIX_R_MIN_MOHM)
+-- 
+2.39.5
+

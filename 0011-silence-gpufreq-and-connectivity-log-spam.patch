@@ -1,0 +1,95 @@
+From 46084b50379c1867dcad9940421525828109fbab Mon Sep 17 00:00:00 2001
+From: BlazeCore <blazecore@local>
+Date: Wed, 30 Dec 2026 15:35:43 +0000
+Subject: [PATCH] power/connectivity: silence noisy GPU DVFS, STP-PSM, STP, and
+ WMT info logs
+
+- mtk_gpufreq_core.h: route gpufreq_pr_info() to pr_debug() to stop
+  [GPU/DVFS][INFO] spam (warn/error logs kept).
+- psm_core.c: lower default gPsmDbgLevel from STP_PSM_LOG_INFO to
+  STP_PSM_LOG_WARN to silence routine [STP-PSM] [I] logs.
+- stp_core.c: lower default gStpDbgLvl from STP_LOG_INFO to
+  STP_LOG_WARN to silence routine [STP] info logs.
+- wmt_dev.c: demote periodic wmt_dev_tra_poll() and normal
+  wmt_dev_tm_temp_query() info logs to WMT_DBG_FUNC() (high-temp
+  warnings and errors kept).
+---
+ drivers/misc/mediatek/base/power/mt6768/mtk_gpufreq_core.h  | 2 +-
+ .../connectivity/common/common_main/core/psm_core.c         | 2 +-
+ .../connectivity/common/common_main/core/stp_core.c         | 2 +-
+ .../connectivity/common/common_main/linux/wmt_dev.c         | 6 +++---
+ 4 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/misc/mediatek/base/power/mt6768/mtk_gpufreq_core.h b/drivers/misc/mediatek/base/power/mt6768/mtk_gpufreq_core.h
+index eb59e45..2ee360e 100644
+--- a/drivers/misc/mediatek/base/power/mt6768/mtk_gpufreq_core.h
++++ b/drivers/misc/mediatek/base/power/mt6768/mtk_gpufreq_core.h
+@@ -144,7 +144,7 @@
+ #define GPUFERQ_TAG				"[GPU/DVFS]"
+ #define gpufreq_pr_err(fmt, args...)		pr_err(GPUFERQ_TAG"[ERROR]"fmt, ##args)
+ #define gpufreq_pr_warn(fmt, args...)		pr_warn(GPUFERQ_TAG"[WARNING]"fmt, ##args)
+-#define gpufreq_pr_info(fmt, args...)		pr_info(GPUFERQ_TAG"[INFO]"fmt, ##args)
++#define gpufreq_pr_info(fmt, args...)		pr_debug(GPUFERQ_TAG"[INFO]"fmt, ##args)
+ #define gpufreq_pr_debug(fmt, args...)		pr_debug(GPUFERQ_TAG"[DEBUG]"fmt, ##args)
+ 
+ /**************************************************
+diff --git a/drivers/misc/mediatek/connectivity/common/common_main/core/psm_core.c b/drivers/misc/mediatek/connectivity/common/common_main/core/psm_core.c
+index 991dba0..f13bac7 100644
+--- a/drivers/misc/mediatek/connectivity/common/common_main/core/psm_core.c
++++ b/drivers/misc/mediatek/connectivity/common/common_main/core/psm_core.c
+@@ -21,7 +21,7 @@
+ #include <mtk_wcn_cmb_stub.h>
+ #include <linux/timer.h>
+ 
+-INT32 gPsmDbgLevel = STP_PSM_LOG_INFO;
++INT32 gPsmDbgLevel = STP_PSM_LOG_WARN;
+ MTKSTP_PSM_T stp_psm_i;
+ MTKSTP_PSM_T *stp_psm = &stp_psm_i;
+ 
+diff --git a/drivers/misc/mediatek/connectivity/common/common_main/core/stp_core.c b/drivers/misc/mediatek/connectivity/common/common_main/core/stp_core.c
+index 4532ac7..8fd443b 100644
+--- a/drivers/misc/mediatek/connectivity/common/common_main/core/stp_core.c
++++ b/drivers/misc/mediatek/connectivity/common/common_main/core/stp_core.c
+@@ -31,7 +31,7 @@
+ #define STP_DEL_SIZE   2	/* STP delimiter length */
+ #define STP_MAX_TX_TIMEOUT_LOOP 3
+ 
+-INT32 gStpDbgLvl = STP_LOG_INFO;
++INT32 gStpDbgLvl = STP_LOG_WARN;
+ unsigned int chip_reset_only;
+ INT32 wmt_dbg_sdio_retry_ctrl = 1;
+ INT32 gCrcErrorCount;
+diff --git a/drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dev.c b/drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dev.c
+index bb96aa7..64d3b38 100644
+--- a/drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dev.c
++++ b/drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dev.c
+@@ -599,7 +599,7 @@ static UINT32 wmt_dev_tra_poll(VOID)
+ 		(*mtk_wcn_wlan_bus_tx_cnt_clr)();
+ 	else
+ 		WMT_ERR_FUNC("WMT-DEV:error chip type(%d)\n", chip_type);
+-	WMT_INFO_FUNC("**poll_during_time = %d > %d, during_count = %d > %d, query\n",
++	WMT_DBG_FUNC("**poll_during_time = %d > %d, during_count = %d > %d, query\n",
+ 		      jiffies_to_msecs(poll_during_time), TIME_THRESHOLD_TO_TEMP_QUERY,
+ 		      jiffies_to_msecs(during_count), COUNT_THRESHOLD_TO_TEMP_QUERY);
+ 
+@@ -693,7 +693,7 @@ LONG wmt_dev_tm_temp_query(VOID)
+ 			(now_time.tv_sec - query_time.tv_sec) > REFRESH_TIME)) {
+ 			query_cond = 1;
+ 
+-			WMT_INFO_FUNC
++			WMT_DBG_FUNC
+ 				("It is long time (prev(%llu), now(%llu), > %d sec) not to query, query temp again..\n",
+ 				 query_time.tv_sec, now_time.tv_sec, REFRESH_TIME);
+ 			for (index = 0; index < HISTORY_NUM; index++)
+@@ -729,7 +729,7 @@ LONG wmt_dev_tm_temp_query(VOID)
+ 		osal_unlock_unsleepable_lock(&g_temp_query_spinlock);
+ 
+ 		if (index == -1) {
+-			WMT_INFO_FUNC("[Thermal] current_temp = 0x%x\n", (current_temp & 0xFF));
++			WMT_DBG_FUNC("[Thermal] current_temp = 0x%x\n", (current_temp & 0xFF));
+ 		} else {
+ 			WMT_ERR_FUNC("Temperature(0x%x) update failed due to modified idx_temp_table(%d, %d)",
+ 				(current_temp & 0xFF), idx_temp_table, index);
+-- 
+2.39.5
+
