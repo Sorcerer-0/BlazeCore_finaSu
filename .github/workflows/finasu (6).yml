@@ -1,0 +1,260 @@
+name: Build x6831 FinaSU
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            git libelf-dev libssl-dev lld lz4 python-is-python3 \
+            tar unzip wget zip
+
+      - name: Cache AOSP Clang r383902
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ~/clang
+          key: clang-r383902-v1
+
+      - name: Setup AOSP Clang r383902 (11.0.1)
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p $HOME/clang
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-11.0.0_r1/clang-r383902.tar.gz" -o /tmp/clang.tar.gz
+          tar -xzf /tmp/clang.tar.gz -C $HOME/clang
+          rm -f /tmp/clang.tar.gz
+
+      - name: Verify Clang
+        run: $HOME/clang/bin/clang --version
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-x6831-v2-${{ github.sha }}
+          restore-keys: |
+            ccache-x6831-v2-
+
+      - name: Replace KernelSU-Next with FinaSU
+        run: |
+          rm -rf KernelSU-Next drivers/kernelsu
+          sed -i '/kernelsu/d' drivers/Makefile drivers/Kconfig
+          sed -i '/CONFIG_KSU/d' arch/arm64/configs/x6831_defconfig
+          git clone https://github.com/LyraVoid/FinaSU "$RUNNER_TEMP/FinaSU"
+          git -C "$RUNNER_TEMP/FinaSU" checkout 5ad680c373402c5d564a94c9e7a9858687cf2a73
+          bash "$RUNNER_TEMP/FinaSU/kernel/setup.sh" --dir "$RUNNER_TEMP/FinaSU"
+          # X6831: the input_event kprobe kills the touchscreen (volume-key safe mode is lost)
+          F="$RUNNER_TEMP/FinaSU/kernel/runtime/ksud_integration.c"
+          sed -i 's/ret = register_kprobe(&input_event_kp);/ret = 0;/' "$F"
+          ! grep -q 'ret = register_kprobe(&input_event_kp)' "$F"
+          python3 - <<'EOF'
+          p='fs/namespace.c'; s=open(p).read()
+          m='SYSCALL_DEFINE2(umount, char __user *, name, int, flags)'
+          assert s.count(m)==1 and 'int path_umount(' not in s
+          s=s.replace(m,'''int path_umount(struct path *path, int flags)
+          {
+          	struct mount *mnt = real_mount(path->mnt);
+          	int retval = -EINVAL;
+
+          	if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+          		goto out;
+          	if (!may_mount()) {
+          		retval = -EPERM;
+          		goto out;
+          	}
+          	if (path->dentry != path->mnt->mnt_root || !check_mnt(mnt) ||
+          	    (mnt->mnt.mnt_flags & MNT_LOCKED))
+          		goto out;
+          	retval = -EPERM;
+          	if ((flags & MNT_FORCE) && !capable(CAP_SYS_ADMIN))
+          		goto out;
+          	retval = do_umount(mnt, flags);
+          out:
+          	dput(path->dentry);
+          	mntput_no_expire(mnt);
+          	return retval;
+          }
+
+          '''+m)
+          m='long do_mount(const char *dev_name'
+          assert s.count(m)==1
+          s=s.replace(m,'''/* FinaSU only uses this to change mount propagation. */
+          int path_mount(const char *dev_name, struct path *path, const char *type_page,
+          	       unsigned long flags, void *data_page)
+          {
+          	if (!may_mount())
+          		return -EPERM;
+          	if (!(flags & (MS_SHARED | MS_PRIVATE | MS_SLAVE | MS_UNBINDABLE)))
+          		return -EINVAL;
+          	return do_change_type(path, flags);
+          }
+
+          '''+m)
+          open(p,'w').write(s)
+          p='kernel/seccomp.c'; s=open(p).read()
+          m='static void seccomp_init_siginfo('
+          assert s.count(m)==1
+          s=s.replace(m,'''void seccomp_filter_release(struct task_struct *tsk)
+          {
+          	__put_seccomp_filter(tsk->seccomp.filter);
+          }
+
+          '''+m)
+          open(p,'w').write(s)
+          EOF
+
+      - name: Configure kernel
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          DEFCONFIG=x6831_defconfig
+          echo "Using defconfig: $DEFCONFIG"
+          make O=out ARCH=arm64 "$DEFCONFIG"
+          scripts/config --file out/.config -e KSU -e KPROBES -e KALLSYMS_ALL -e EXT4_FS -e HEADERS_INSTALL -e RD_XZ -e KSU_HOOK_TRACEPOINT -e KSU_SUSFS
+          make O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -q '^CONFIG_KSU=y' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          grep -q '^CONFIG_RD_XZ=y' out/.config
+
+      - name: Compile kernel
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_COMPILERCHECK=content
+          ccache -M 2G
+          ccache -z
+          set -o pipefail
+          M="make O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          $M prepare headers_install
+          $M security/selinux/
+          make -j$(nproc) O=out ARCH=arm64 \
+            CC="ccache clang" \
+            KSU_REQUIRE_PREINIT=1 \
+            KSU_EXPECTED_SIZE2=0x02cc \
+            KSU_EXPECTED_HASH2=2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458 \
+            KSU_SECOND_SIGNATURE_RELEASE=1 \
+            KBUILD_BUILD_USER=Jhonneiber \
+            KBUILD_BUILD_HOST=Infinix-X6831 \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            2>&1 | tee out/compile.log
+          ccache -s
+
+      - name: Package AnyKernel3 ZIP
+        run: |
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3 /tmp/ak3
+          rm -rf /tmp/ak3/.git /tmp/ak3/README.md /tmp/ak3/modules /tmp/ak3/ramdisk /tmp/ak3/patch
+          if [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz /tmp/ak3/Image.gz
+          else
+            cp out/arch/arm64/boot/Image /tmp/ak3/Image
+          fi
+          cat << 'AK3EOF' > /tmp/ak3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          properties() { '
+          kernel.string=BlazeCore Kernel 4.19.325 by Jhonneiber
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=Infinix-X6831
+          device.name2=X6831
+          device.name3=NovaX
+          device.name4=hot30
+          device.name5=x6831
+          supported.versions=12 - 18
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=xz;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          ui_print "--------------------------------------------";
+          ui_print "   BLAZECORE KERNEL 4.19.325 - X6831        ";
+          ui_print "              BY JHONNEIBER                 ";
+          ui_print "--------------------------------------------";
+          dump_boot;
+          write_boot;
+          AK3EOF
+          cd /tmp/ak3
+          ZIP_NAME="BlazeCore-FinaSU-r${{ github.run_number }}.zip"
+          zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" ./*
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: Package boot.img (OrangeFox and TWRP)
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 - <<'EOF'
+          import gzip, lzma, struct, os
+          kernel = open('out/arch/arm64/boot/Image.gz', 'rb').read()
+          up = lambda n: (n + 2047) // 2048 * 2048
+          pad = lambda b: b + bytes(up(len(b)) - len(b))
+          for base, name in (('boot_base', 'OrangeFox'), ('twrp_base', 'TWRP')):
+              d = gzip.open('.github/%s.img.gz' % base).read()
+              ks, rs = struct.unpack_from('<I', d, 8)[0], struct.unpack_from('<I', d, 16)[0]
+              assert d[:8] == b'ANDROID!' and struct.unpack_from('<I', d, 36)[0] == 2048
+              assert struct.unpack_from('<I', d, 40)[0] == 2
+              ro = 2048 + up(ks)
+              ramdisk = lzma.compress(gzip.decompress(d[ro:ro + rs]), check=lzma.CHECK_CRC32)
+              head = bytearray(d[:2048])
+              struct.pack_into('<I', head, 8, len(kernel))
+              struct.pack_into('<I', head, 16, len(ramdisk))
+              dtb_size = struct.unpack_from('<I', d, 1648)[0]
+              second = struct.unpack_from('<I', d, 24)[0]
+              dtbo = struct.unpack_from('<I', d, 1632)[0]
+              assert second == 0 and dtbo == 0
+              dtb = d[ro + up(rs):ro + up(rs) + dtb_size]
+              img = bytes(head) + pad(kernel) + pad(ramdisk) + pad(dtb)
+              print(name, len(img))
+              assert len(img) <= 33554432, 'boot image is larger than the partition'
+              open('BlazeCore-FinaSU-r%s-boot-%s.img' % (os.environ['RUN'], name), 'wb').write(img)
+          EOF
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "finasu-r${{ github.run_number }}" BlazeCore-FinaSU-* \
+            --target "$GITHUB_SHA" --title "BlazeCore FinaSU r${{ github.run_number }}" \
+            --notes-file CHANGELOG.md
+
+      - name: Upload ZIP and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6831-finasu
+          path: |
+            BlazeCore-FinaSU-*
+            out/compile.log
+            out/.config
