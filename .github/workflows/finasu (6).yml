@@ -1,4 +1,4 @@
-name: Build x6831 FinaSU
+name: Build x6831 FinaSU RE
 
 on:
   workflow_dispatch:
